@@ -1,3 +1,5 @@
+#include <stdlib.h>
+#include <stdio.h>
 /* video.c - Namco System 86 video for Rolling Thunder: two CUS42/43 dual tilemaps,
  * CUS35/CUS39 sprites, PROM palette. Behaviour follows MAME (namcos86_v.cpp,
  * namco_cus4xtmap.cpp, namcos1_sprite.cpp, tilemap.cpp scroll handling).
@@ -63,7 +65,7 @@ static uint8_t prio[VIDEO_H][MAXW];
 static int OW = VIDEO_W, MARGIN = 0;   /* output width, extra pixels on the left */
 static int16_t xsrc[MAXW];             /* widescreen margins: screen column to sample */
 static int16_t xsrc_row[VIDEO_H][MAXW];   /* title room: per-row column map */
-static int use_rowmap;
+static int use_rowmap, room_spread;
 static int pillar;                        /* 4:3 picture in the middle, status rows still spread */
 
 /* Columns before the start / after the end of a level map are filled by the game with tile FF03
@@ -88,41 +90,68 @@ static void build_margin_map(const VideoState *v) {
        follow (no posts, cracks or shadows to duplicate), joining the real level seamlessly. */
     /* The edge is remembered in unwrapped scroll coordinates, because once the player walks
        right the game reuses the empty tile columns beyond it for scenery further right. */
-    static int have_prev, prev_xs, cam, edge_valid, edge;
+    static int have_prev, prev_xs, cam, edge_valid, edge, edge_full, redge_valid, redge, redge_full;
     int xs9 = xs & 0x1FF;
     if (have_prev) {
         int d = ((xs9 - prev_xs + 256) & 0x1FF) - 256;
-        if (d > 64 || d < -64) edge_valid = 0;                           /* jump: new area / restart */
+        if (d > 64 || d < -64) { edge_valid = 0; redge_valid = 0; }   /* jump: new area / restart */
         cam += d;
     }
     have_prev = 1; prev_xs = xs9;
+    /* How far an end wall is moved out (0..48 px). If the level's end was already on the original
+       4:3 screen when first seen (as at a level start), the full amount, kept while scrolling. If
+       it is first seen while scrolling towards it, the wall rests against the screen edge while
+       the last 48 px scroll in and the gap opens up, so nothing ever jumps. */
     if (ISVOID(-MARGIN)) {
         int b = -MARGIN; while (b < VIDEO_W && ISVOID(b)) b++;          /* first real pixel */
-        if (b < VIDEO_W) { edge = cam + b; edge_valid = 1; }
+        if (b < VIDEO_W) { if (!edge_valid) edge_full = (b >= 0); edge = cam + b; edge_valid = 1; }
     }
     if (edge_valid) {
         int b = edge - cam;                                              /* edge in screen pixels */
+        if (b >= 0) edge_full = 1;
         if (b < -MARGIN - 64) { if (b < -2000) edge_valid = 0; }
         else {
-            const int wall = 40, gap = MARGIN;                           /* gap: 48 px at 16:9 */
+            const int wall = 40;
+            int sh = edge_full ? MARGIN : b + MARGIN; if (sh < 0) sh = 0; if (sh > MARGIN) sh = MARGIN;
             for (int x = 0; x < OW; x++) {
                 int u = (x - MARGIN) - b;
-                if (u < -gap) continue;                                  /* beyond: stays void */
-                else if (u < wall - gap) xsrc[x] = (int16_t)(b + u + gap);
+                if (u < -sh) continue;                                   /* beyond: stays void */
+                else if (u < wall - sh) xsrc[x] = (int16_t)(b + u + sh);
                 else if (u < wall) {
-                    int i = u - (wall - gap);
+                    int i = u - (wall - sh) + (MARGIN - sh);             /* gap pattern anchored to the level side */
                     if ((i >> 3) == 4 && (i & 7) < 6) xsrc[x] = (int16_t)(b + 64 + (i & 7));   /* one post (left of tile 8) mid-gap */
                     else xsrc[x] = (int16_t)(b + wall + (i & 15));
                 }
             }
         }
     }
-    /* right end: mirror image of the level next to it */
-    for (int x = 0; x < OW; x++) {
-        int ox = x - MARGIN;
-        if (ox < VIDEO_W) continue;
-        if (!ISVOID(ox)) continue;
-        int b = ox; while (b > 0 && ISVOID(b)) b--; xsrc[x] = (int16_t)(2 * b + 1 - ox);
+    /* Right end of a level: the end wall (last 4 tile columns, with the exit door) is moved right
+       to the edge of the wide picture and the gap is filled by repeating the two tile columns
+       before it. */
+    {   /* look for the map's end in the columns drawn ahead, up to 56 px past the wide picture */
+        int e = -1;
+        for (int ox = VIDEO_W + MARGIN; ox < VIDEO_W + MARGIN + 56; ox++) if (ISVOID(ox)) { e = ox; break; }
+        if (e < 0 && ISVOID(VIDEO_W + MARGIN - 1)) e = VIDEO_W + MARGIN;   /* already inside the picture */
+        if (e >= 0) {
+            while (e > 0 && ISVOID(e - 1)) e--;                         /* first void pixel */
+            if (!redge_valid) redge_full = (e >= VIDEO_W + 2 * MARGIN - 16 || e <= VIDEO_W);  /* wall not yet visible */
+            redge = cam + e; redge_valid = 1;
+        }
+    }
+    if (redge_valid) {
+        int e = redge - cam;
+        if (e <= VIDEO_W) redge_full = 1;
+        if (e > VIDEO_W + MARGIN + 120) { if (e > 2000) redge_valid = 0; }
+        else {
+            const int wall = 32;
+            int sh = redge_full ? MARGIN : VIDEO_W + MARGIN - e; if (sh < 0) sh = 0; if (sh > MARGIN) sh = MARGIN;
+            for (int x = 0; x < OW; x++) {
+                int v = (x - MARGIN) - e;
+                if (v >= sh) continue;                                        /* beyond: stays void */
+                else if (v >= sh - wall) xsrc[x] = (int16_t)(e + v - sh);     /* the wall, moved out */
+                else if (v >= -wall) xsrc[x] = (int16_t)(e - wall - 16 + ((v + wall) & 15));
+            }
+        }
     }
     #undef ISVOID
 }
@@ -140,7 +169,7 @@ static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer
         int ty = ((y + VIS_Y0) + ys - dy) & 0xFF;
         for (int x = 0; x < OW; x++) {
             int ox = x - MARGIN;                    /* x in original-screen coordinates */
-            if (hud && MARGIN >= 8 && !use_rowmap && (y < 24 || y >= 208)) {   /* 208: machine-gun counter row */
+            if (hud && MARGIN >= 8 && (!use_rowmap || room_spread) && (y < 24 || y >= 208)) {   /* 208: machine-gun counter row */
                 /* widescreen status rows: player-1 items (x < 96) move out to the left edge and
                    player-2 / timer items (x >= 216) to the right; high score and life bar stay */
                 int sh = MARGIN - 8;
@@ -189,7 +218,7 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
         const uint8_t *g = sprites + code * 512;
         for (int yy = 0; yy < sizey; yy++) {
             int py = sy + yy - VIS_Y0; if (py < 0 || py >= VIDEO_H) continue;
-            if (pillar && py >= 216) continue;   /* in-between screens: a stray sprite sits under the CREDIT text */
+            if (MARGIN > 0 && py >= 216) continue;   /* widescreen: a stray sprite sits in the bottom status row (hidden by the text in 4:3) */
             int gy = ty + (flipy ? sizey - 1 - yy : yy);
             for (int xx = 0; xx < sizex; xx++) {
                 int px = (((sx + xx) & 0x1FF) - VIS_X0);
@@ -235,9 +264,37 @@ static void build_room_map(void) {
             }
 }
 
+/* The control room (title, and the splash screen between areas) is recognised by a few of its
+   background tiles (chip 0 layer 0: offset, code, attribute). */
+static const uint16_t room_tiles[][3] = {
+    {0x088,0xFF,0x02}, {0x14C,0xFF,0x02}, {0x240,0x3E,0x82}, {0x334,0x5D,0x8A}, {0x428,0xF8,0x7E}, {0x51C,0xF8,0x7E},
+    {0x610,0xF8,0x7E}, {0x6D4,0x10,0x61}, {0x7C8,0x00,0x61}, {0x8BC,0xF8,0x7E}, {0x9B0,0xF8,0x7E}, {0xAA4,0xF9,0x7E},
+    {0xB98,0xF9,0x7E}, {0xC8C,0xF9,0x7E}, {0xD50,0x12,0x61}, {0xE94,0x00,0x10},
+};
+static const uint16_t room_tiles1[][3] = {    /* chip 1 layer 0: drawn first, bottom up */
+    {0x088,0xFF,0x60}, {0x130,0xFF,0x60}, {0x208,0x02,0x61}, {0x2B0,0x68,0x61}, {0x390,0xFF,0x60}, {0x588,0x98,0x61},
+    {0x828,0xFF,0x60}, {0x908,0xEA,0x61}, {0x9B0,0x40,0x62}, {0xA90,0x20,0x62}, {0xB38,0x6A,0x62}, {0xC18,0x92,0x62},
+    {0xCC0,0xF8,0x66}, {0xDA0,0x1A,0x65}, {0xE48,0x39,0x5D}, {0xF20,0xFF,0x5C},
+};
+static int room_showing(const VideoState *v) {
+    if ((v->xscroll0[0] & 0x1FF) != 0x00C || (v->xscroll1[0] & 0x1FF) != 0x00B) return 0;
+    int m0 = 0, m1 = 0, other = 0;
+    for (unsigned i = 0; i < sizeof room_tiles / sizeof room_tiles[0]; i++) {
+        const uint8_t *t = v->vram0 + room_tiles[i][0];
+        if (t[0] == room_tiles[i][1] && t[1] == room_tiles[i][2]) m0++; else if (!(t[0] == 0xFF && t[1] == 0x03)) other++;
+    }
+    for (unsigned i = 0; i < sizeof room_tiles1 / sizeof room_tiles1[0]; i++) {
+        const uint8_t *t = v->vram1 + room_tiles1[i][0];
+        if (t[0] == room_tiles1[i][1] && t[1] == room_tiles1[i][2]) m1++; else if (!(t[0] == 0xFF && t[1] == 0x03)) other++;
+    }
+    return m0 >= 13 || (other == 0 && m1 >= 2);   /* complete, or being drawn in (rest still blank) */
+}
+
 void video_render_wide(const VideoState *v, uint32_t *out, int width) {
-    use_rowmap = 0;
-    if (width == VIDEO_W + 96 && v->titleroom) {
+    use_rowmap = 0; room_spread = 0;
+    int splash = width == VIDEO_W + 96 && !v->titleroom && !v->pillarbox && room_showing(v);
+    if (width == VIDEO_W + 96 && (v->titleroom || splash)) {
+        room_spread = splash;          /* splash carries the in-game status display: spread it as in play */
         VideoState o = *v; o.titleroom = 0; o.pillarbox = 0;
         OW = width; MARGIN = 48;
         build_room_map(); use_rowmap = 1;
@@ -251,7 +308,7 @@ void video_render_wide(const VideoState *v, uint32_t *out, int width) {
                 if (((xs & 0x0E00) >> 9) == layer && (debug_layer_mask >> i & 1)) draw_tilemap(&o, out, chip, l, layer);
             }
         if (debug_sprites) draw_sprites(&o, out);
-        use_rowmap = 0;
+        use_rowmap = 0; room_spread = 0;
         return;
     }
     pillar = 0;

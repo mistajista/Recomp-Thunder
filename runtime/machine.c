@@ -197,7 +197,8 @@ static void bad6301(M6301 *c) {
    aimed at extra columns just outside that window (WS_EXTRA on each side). The copy's cycles
    are not counted and everything it touches except those tiles is restored, so the game's
    own behaviour and timing are exactly those of the original. */
-#define WS_EXTRA 6                       /* columns added on each side (48 px) */
+#define WS_EXTRA 6                       /* columns added on the left (48 px) */
+#define WS_EXTRA_R 10                    /* on the right: 48 px plus look-ahead to spot a level's end early */
 static int ws_stop;
 static void ws_bad(M6809 *c) { ws_stop = 1; c->halted = 1; }
 
@@ -259,12 +260,13 @@ void rt_ws_hook(M6809 *c, int site) {
         int origin = site == 0xA62F ? rd1(c, (uint16_t)(Y + 5)) : entry[5];
         for (int side = 0; side < 2; side++) {
             int ab = hi;
+            int n = side == 0 ? WS_EXTRA : WS_EXTRA_R;
             int col = ws_norm(&ab, side == 0 ? base - 4 - WS_EXTRA : base - 4 + 44, width);
             int slot = side == 0 ? origin - 2 * WS_EXTRA : origin + 2 * 44;
             ws_save(c);
             wr1(c, (uint16_t)(dp + 0xAB), (uint8_t)ab);
             wr1(c, (uint16_t)(dp + 0xAD), (uint8_t)col);
-            wr1(c, (uint16_t)(dp + 0xB2), WS_EXTRA);
+            wr1(c, (uint16_t)(dp + 0xB2), (uint8_t)n);
             wr1(c, (uint16_t)(X + 5), (uint8_t)(slot & 0x7E));
             /* area start enters the row loop at A643; scrolled rows at B389 (which pops a saved byte) */
             ws_run(c, site == 0xA62F ? 0xA643 : 0xB389, site == 0xA62F ? -1 : 0);
@@ -272,15 +274,15 @@ void rt_ws_hook(M6809 *c, int site) {
         }
     } else if (site == 0xB1EF || site == 0xB228) {
         /* a column was drawn at map column (<$AB,<$AD) into slot <$A9: draw the one WS_EXTRA further out */
-        int dir = site == 0xB1EF ? 1 : -1;
+        int dir = site == 0xB1EF ? 1 : -1, n = dir > 0 ? WS_EXTRA_R : WS_EXTRA;
         int ab = rd1(c, (uint16_t)(dp + 0xAB));
-        int col = ws_norm(&ab, rd1(c, (uint16_t)(dp + 0xAD)) + dir * WS_EXTRA, width);
+        int col = ws_norm(&ab, rd1(c, (uint16_t)(dp + 0xAD)) + dir * n, width);
         uint8_t a9 = rd1(c, (uint16_t)(dp + 0xA9)), aa = rd1(c, (uint16_t)(dp + 0xAA));
         ws_save(c);
         wr1(c, (uint16_t)(dp + 0xAB), (uint8_t)ab);
         wr1(c, (uint16_t)(dp + 0xAD), (uint8_t)col);
         wr1(c, (uint16_t)(dp + 0xA9), a9);
-        wr1(c, (uint16_t)(dp + 0xAA), (uint8_t)((aa & 0x80) | ((aa + dir * 2 * WS_EXTRA) & 0x7E)));
+        wr1(c, (uint16_t)(dp + 0xAA), (uint8_t)((aa & 0x80) | ((aa + dir * 2 * n) & 0x7E)));
         ws_run(c, 0xB237, -1);
         ws_restore(c);
     }
