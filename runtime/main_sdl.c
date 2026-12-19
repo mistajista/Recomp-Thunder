@@ -143,12 +143,19 @@ int main(int argc, char **argv) {
     Uint64 next_frame = SDL_GetTicksNS();
     bool running = true, paused = false, square_pixels = false, error_shown = false;
     bool vsync_ok = SDL_SetRenderVSync(ren, 1);
-    double present_ema_ns = 0;      /* measured time between presents */
+    double present_ema_ns = 0;      /* measured time between presents (slowly averaged) */
+    bool locked = false;            /* one game frame every k refreshes (with hysteresis) */
+    int lock_count = 0;
+    double queued_ema = -1, cur_ratio = 0;
     Uint64 last_present = 0;
-    int present_count = 0;
+    int present_count = 0, odd_count = 0;
     {   /* initial guess from the display mode until we have measurements */
         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-        if (dm && dm->refresh_rate > 0) present_ema_ns = 1e9 / dm->refresh_rate;
+        if (dm && dm->refresh_rate > 0) {
+            present_ema_ns = 1e9 / dm->refresh_rate;
+            int k0 = (int)(dm->refresh_rate / MACHINE_FPS + 0.5);
+            locked = vsync_ok && k0 >= 1 && SDL_fabs(dm->refresh_rate / k0 - MACHINE_FPS) / MACHINE_FPS < 0.03;
+        }
     }
 
     while (running) {
@@ -202,7 +209,13 @@ int main(int argc, char **argv) {
                Otherwise fall back to a timer. */
             double refresh = present_ema_ns > 0 ? 1e9 / present_ema_ns : 0;
             int k = refresh > 0 ? (int)(refresh / MACHINE_FPS + 0.5) : 0;
-            bool locked = vsync_ok && k >= 1 && SDL_fabs(refresh / k - MACHINE_FPS) / MACHINE_FPS < 0.03;
+            if (k < 1) k = 1;
+            {   /* switch pacing mode only after a sustained change (flip-flopping changed the pitch) */
+                double dev = SDL_fabs(refresh / k - MACHINE_FPS) / MACHINE_FPS;
+                bool want_change = locked ? (!vsync_ok || dev > 0.05) : (vsync_ok && dev < 0.03);
+                lock_count = want_change ? lock_count + 1 : 0;
+                if (lock_count > 120) { locked = !locked; lock_count = 0; present_count = 0; next_frame = SDL_GetTicksNS(); }
+            }
             int frames = 0;
             if (locked) {
                 if (++present_count >= k) { present_count = 0; frames = 1; }
@@ -216,24 +229,35 @@ int main(int argc, char **argv) {
                 run_frame_logged(bits, audio ? abuf : NULL);
                 if (audio) SDL_PutAudioStreamData(audio, abuf, sizeof abuf);
             }
-            if (audio && SDL_GetAudioStreamQueued(audio) < (int)sizeof abuf) {
+            if (audio && SDL_GetAudioStreamQueued(audio) < (int)sizeof abuf / 4) {
                 /* nearly empty (start-up, or after a stall): top up with silence rather than crackle */
                 static float silence[AUDIO_SAMPLES_PER_FRAME * 2];
                 SDL_PutAudioStreamData(audio, silence, sizeof silence);
             }
             if (audio) {
-                /* base ratio: how fast we produce audio relative to real time; plus a gentle correction
-                   toward ~3 frames queued (at most +/-0.5%, inaudible) */
+                /* Playback speed = how fast we produce audio relative to real time (from the slowly
+                   averaged refresh rate), plus a very slow correction toward ~3 frames queued. The
+                   queue level is averaged and the speed may only drift by 0.002% per refresh, so
+                   the pitch never audibly wavers (it used to swing by up to half a semitone). */
                 double base = locked ? (refresh / k) / MACHINE_FPS : 1.0;
                 int queued = SDL_GetAudioStreamQueued(audio);
-                double err = (double)(queued - target_queued) / target_queued;
+                if (queued_ema < 0) queued_ema = queued;
+                queued_ema += (queued - queued_ema) * 0.01;
+                double err = (queued_ema - target_queued) / target_queued;
                 if (err > 1) err = 1;
                 if (err < -1) err = -1;
-                double ratio = base * (1.0 + 0.005 * err);
-                if (ratio < 0.9) ratio = 0.9;
-                if (ratio > 1.1) ratio = 1.1;
-                SDL_SetAudioStreamFrequencyRatio(audio, (float)ratio);
-                if (queued > target_queued * 4) SDL_ClearAudioStream(audio);   /* way behind (e.g. after a stall): resync */
+                double want = base * (1.0 + 0.003 * err);
+                if (cur_ratio <= 0) cur_ratio = want;
+                double step = want - cur_ratio;
+                if (step > 2e-5) step = 2e-5;
+                if (step < -2e-5) step = -2e-5;
+                cur_ratio += step;
+                if (cur_ratio < 0.9) cur_ratio = 0.9;
+                if (cur_ratio > 1.1) cur_ratio = 1.1;
+                SDL_SetAudioStreamFrequencyRatio(audio, (float)cur_ratio);
+                if (queued > target_queued * 8) {   /* far behind (e.g. after a long stall): resync */
+                    SDL_ClearAudioStream(audio); queued_ema = target_queued; cur_ratio = base;
+                }
             }
         }
         if (machine_error() && !error_shown) {
@@ -260,7 +284,10 @@ int main(int argc, char **argv) {
             Uint64 t = SDL_GetTicksNS();
             if (last_present) {
                 double dt = (double)(t - last_present);
-                if (dt > 2e6 && dt < 50e6) present_ema_ns = present_ema_ns > 0 ? present_ema_ns * 0.98 + dt * 0.02 : dt;
+                if (present_ema_ns <= 0) { if (dt > 2e6 && dt < 50e6) present_ema_ns = dt; }
+                else if (dt > present_ema_ns * 0.8 && dt < present_ema_ns * 1.25) present_ema_ns += (dt - present_ema_ns) * 0.002;
+                else if (dt > 2e6 && dt < 50e6 && ++odd_count > 240) { present_ema_ns = dt; odd_count = 0; }   /* refresh rate really changed */
+                if (dt > present_ema_ns * 0.8 && dt < present_ema_ns * 1.25) odd_count = 0;
             }
             last_present = t;
         }

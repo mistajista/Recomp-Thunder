@@ -140,7 +140,7 @@ static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer
         int ty = ((y + VIS_Y0) + ys - dy) & 0xFF;
         for (int x = 0; x < OW; x++) {
             int ox = x - MARGIN;                    /* x in original-screen coordinates */
-            if (hud && MARGIN >= 8 && !use_rowmap && (y < 24 || y >= 216)) {
+            if (hud && MARGIN >= 8 && !use_rowmap && (y < 24 || y >= 208)) {   /* 208: machine-gun counter row */
                 /* widescreen status rows: player-1 items (x < 96) move out to the left edge and
                    player-2 / timer items (x >= 216) to the right; high score and life bar stay */
                 int sh = MARGIN - 8;
