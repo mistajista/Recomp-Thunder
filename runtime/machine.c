@@ -48,6 +48,11 @@ static uint8_t voice_rom[0x80000];
 static uint8_t gfx_t0a[0x10000], gfx_t0b[0x8000], gfx_t1a[0x8000], gfx_t1b[0x4000], gfx_spr[0x80000], proms[0x1420];
 
 static uint8_t shared[0x1800], cus30[0x400], spriteram[0x800], vram0[0x2000], vram1[0x2000], mcu_ram[0xC00];
+/* display copies of video memory: every game write, plus the widescreen margin columns.
+   The game only ever reads vram0/vram1, so widescreen can't change what it sees. */
+static uint8_t dvram0[0x2000], dvram1[0x2000], dspriteram[0x800];
+int rt_clone;            /* inside a shadow run: widened limits active (tools/patches.py) */
+static int ws_active;   /* inside a shadow run: video writes go to the display copy only */
 static int bank1, bank2, copy_sprites;
 static uint8_t scroll0[8], scroll1[8], backcolor, tilebank;
 static uint8_t in0 = 0xFF, in1 = 0xFF, in2 = 0xFF, dswa = 0xFF, dswb = 0xFF;
@@ -56,6 +61,7 @@ static M6301 mcu;
 static long frame;
 static int64_t frame_start;
 static char err[256];
+int rt_widescreen;   /* draw extra background columns for widescreen (see tools/patches.py); change only before a reset */
 
 /* snapshot of the video state at vblank */
 static uint8_t snap_vram0[0x2000], snap_vram1[0x2000], snap_spr[0x800];
@@ -63,19 +69,23 @@ static VideoState snap;
 
 /* debug: log background tile writes with the layer's scroll at that moment */
 FILE *vram_log;
+FILE *cmd_log;
+FILE *vread_log;
+int watch_lo = -1, watch_hi = -1;   /* debug: log writes to shared RAM offsets [lo,hi] */   /* debug: log CPU reads of video memory */
 static int log_cpu;
 static void log_vram(int chip, uint16_t off) {
     if (!vram_log) return;
     int layer = (off >> 12) & 1, tile = (off & 0xFFF) >> 1, col = tile & 63, row = tile >> 6;
     uint8_t *sc = chip ? scroll1 : scroll0;
     int xs = (sc[layer * 4] << 8 | sc[layer * 4 + 1]) & 0x1FF;
-    fprintf(vram_log, "%ld %d %d %d %d %d %d\n", frame, chip, layer, col, row, xs, log_cpu);
+    fprintf(vram_log, "%ld %d %d %d %d %d %d %04X\n", frame, chip, layer, col, row, xs, log_cpu, log_cpu == 1 ? cpu1.ipc : cpu2.ipc);
 }
 static int cyc_in_frame(int64_t cyc) { int c = (int)(cyc - frame_start); return c < 0 ? 0 : c; }
 
 /* ---------------- main CPU ---------------- */
 static uint8_t rd1(M6809 *c, uint16_t a) {
     (void)c;
+    if (a < 0x4000 && vread_log && c->halted == 0 && c == &cpu1) fprintf(vread_log, "%ld 1 %04X %04X\n", frame, a, cpu1.ipc);
     if (a < 0x2000) return vram0[a];
     if (a < 0x4000) return vram1[a - 0x2000];
     if (a < 0x4400) return cus30[a - 0x4000];
@@ -85,15 +95,16 @@ static uint8_t rd1(M6809 *c, uint16_t a) {
     return rom1[a - 0x8000];
 }
 static void wr1(M6809 *c, uint16_t a, uint8_t v) {
-    if (a < 0x2000) { vram0[a] = v; log_cpu = 1; log_vram(0, a); return; }
-    if (a < 0x4000) { vram1[a - 0x2000] = v; log_cpu = 1; log_vram(1, a - 0x2000); return; }
+    if (a < 0x2000) { dvram0[a] = v; if (!ws_active) { vram0[a] = v; log_cpu = 1; log_vram(0, a); } return; }
+    if (a < 0x4000) { dvram1[a - 0x2000] = v; if (!ws_active) { vram1[a - 0x2000] = v; log_cpu = 1; log_vram(1, a - 0x2000); } return; }
     if (a < 0x4400) {
         cus30[a - 0x4000] = v;
         if (a >= 0x4100 && a < 0x4140) sound_cus30_write(cyc_in_frame(c->cyc), a - 0x4100, v);
         return;
     }
-    if (a < 0x5800) { shared[a - 0x4000] = v; return; }
-    if (a < 0x6000) { spriteram[a - 0x5800] = v; if (a == 0x5FF2) copy_sprites = 1; return; }
+    if (a - 0x4000 >= watch_lo && a - 0x4000 <= watch_hi) fprintf(stderr, "W %ld cpu1 %04X=%02X pc %04X\n", frame, a - 0x4000, v, cpu1.ipc);
+    if (a < 0x5800) { shared[a - 0x4000] = v; if (cmd_log && a >= 0x5500 && a < 0x5600) fprintf(cmd_log, "%ld 1 %04X %02X %04X\n", frame, a, v, cpu1.ipc); return; }
+    if (a < 0x6000) { spriteram[a - 0x5800] = v; dspriteram[a - 0x5800] = v; if (a == 0x5FF2) copy_sprites = 1; return; }
     if (a < 0x8000) {
         int sel = (a & 0x1E00) >> 9;
         if (sel < 4) sound_voice_write(cyc_in_frame(c->cyc), sel, v);
@@ -111,6 +122,7 @@ static uint8_t rd2(M6809 *c, uint16_t a) {
     (void)c;
     if (a < 0x1800) return shared[a];
     if (a < 0x2000) return spriteram[a - 0x1800];
+    if (a >= 0x2000 && a < 0x6000 && vread_log) fprintf(vread_log, "%ld 2 %04X %04X\n", frame, a - 0x2000, cpu2.ipc);
     if (a < 0x4000) return vram0[a - 0x2000];
     if (a < 0x6000) return vram1[a - 0x4000];
     if (a < 0x8000) return rom2[bank2 * 0x2000 + (a - 0x6000)];
@@ -118,10 +130,14 @@ static uint8_t rd2(M6809 *c, uint16_t a) {
 }
 static void wr2(M6809 *c, uint16_t a, uint8_t v) {
     (void)c;
-    if (a < 0x1800) { shared[a] = v; return; }
-    if (a < 0x2000) { spriteram[a - 0x1800] = v; if (a == 0x1FF2) copy_sprites = 1; return; }
-    if (a < 0x4000) { vram0[a - 0x2000] = v; log_cpu = 2; log_vram(0, a - 0x2000); return; }
-    if (a < 0x6000) { vram1[a - 0x4000] = v; log_cpu = 2; log_vram(1, a - 0x4000); return; }
+    if (a < 0x1800 && a >= watch_lo && a <= watch_hi) fprintf(stderr, "W %ld cpu2 %04X=%02X pc %04X\n", frame, a, v, cpu2.ipc);
+    if (a < 0x1800) { shared[a] = v; if (cmd_log && a >= 0x1500 && a < 0x1600) fprintf(cmd_log, "%ld 2 %04X %02X %04X\n", frame, a + 0x4000, v, cpu2.ipc); return; }
+    if (a < 0x2000) {
+        if (ws_active) { if (a < 0x1FF0) dspriteram[a - 0x1800] = v; return; }   /* shadow list: display copy only */
+        spriteram[a - 0x1800] = v; dspriteram[a - 0x1800] = v; if (a == 0x1FF2) copy_sprites = 1; return;
+    }
+    if (a < 0x4000) { vram0[a - 0x2000] = v; dvram0[a - 0x2000] = v; log_cpu = 2; log_vram(0, a - 0x2000); return; }
+    if (a < 0x6000) { vram1[a - 0x4000] = v; dvram1[a - 0x4000] = v; log_cpu = 2; log_vram(1, a - 0x4000); return; }
     if (a == 0x8800) { cpu2.irq_line = 0; return; }
     if (a == 0xD803) { bank2 = v & 3; return; }
 }
@@ -175,6 +191,126 @@ static void bad6301(M6301 *c) {
     c->halted = 1;
 }
 
+/* ===================== widescreen: shadow background drawing =====================
+   The game keeps a 44-column window of each background layer in video memory. After each of
+   its own drawing calls returns, we run the same routine again on a copy of the main CPU,
+   aimed at extra columns just outside that window (WS_EXTRA on each side). The copy's cycles
+   are not counted and everything it touches except those tiles is restored, so the game's
+   own behaviour and timing are exactly those of the original. */
+#define WS_EXTRA 6                       /* columns added on each side (48 px) */
+static int ws_stop;
+static void ws_bad(M6809 *c) { ws_stop = 1; c->halted = 1; }
+
+static int ws_norm(int *ab, int col, int width) {     /* keep a map column inside its block */
+    if (width <= 0) width = 32;
+    while (col < 0) { col += width; *ab = (*ab - 1) & 0xFF; }
+    while (col >= width) { col -= width; *ab = (*ab + 1) & 0xFF; }
+    return col;
+}
+
+/* run the game's routine at `pc` on a copy of the CPU; `extra_byte` >= 0 pushes one more byte
+   (for routines that pop a saved value before returning) */
+static uint8_t ws_save_dp[256], ws_save_stack[96], ws_save_entry[8];
+static int ws_save_bank;
+static void ws_save(M6809 *c) {
+    uint16_t dp = (uint16_t)(c->dp << 8);
+    for (int i = 0; i < 256; i++) ws_save_dp[i] = rd1(c, (uint16_t)(dp + i));
+    for (int i = 0; i < 96; i++) ws_save_stack[i] = rd1(c, (uint16_t)(c->s - 96 + i));
+    for (int i = 0; i < 8; i++) ws_save_entry[i] = rd1(c, (uint16_t)(c->x + i));
+    ws_save_bank = bank1;
+}
+static void ws_restore(M6809 *c) {
+    uint16_t dp = (uint16_t)(c->dp << 8);
+    for (int i = 0; i < 256; i++) wr1(c, (uint16_t)(dp + i), ws_save_dp[i]);
+    for (int i = 0; i < 96; i++) wr1(c, (uint16_t)(c->s - 96 + i), ws_save_stack[i]);
+    for (int i = 0; i < 8; i++) wr1(c, (uint16_t)(c->x + i), ws_save_entry[i]);
+    bank1 = ws_save_bank;
+}
+/* run the game's routine at `pc` on a copy of the CPU until it returns; `extra_byte` >= 0
+   pushes one more byte (for routines that pop a saved value before returning) */
+static void ws_run(const M6809 *src, uint16_t pc, int extra_byte) {
+    M6809 k = *src;
+    k.s = (uint16_t)(src->s - 2); wr1(&k, k.s, 0x00); wr1(&k, (uint16_t)(k.s + 1), 0x00);   /* return to 0000 stops the copy */
+    if (extra_byte >= 0) { k.s--; wr1(&k, k.s, (uint8_t)extra_byte); }
+    k.pc = pc; k.irq_line = 0; k.firq_line = 0; k.cc |= CC_I | CC_F; k.halted = 0;
+    k.bad_pc = ws_bad; k.cyc = 0; k.budget = 2000000;
+    ws_stop = 0;
+    ws_active = 1; rt_clone = 1;
+    cpu1_run(&k);
+    ws_active = 0; rt_clone = 0;
+    if (!(ws_stop && k.pc == 0) && !err[0]) snprintf(err, sizeof err, "widescreen: background routine %04X did not return (pc %04X)", pc, k.pc);
+}
+
+void rt_ws_hook(M6809 *c, int site) {
+    if (c != &cpu1) return;
+    uint16_t dp = (uint16_t)(c->dp << 8), X = c->x, Y = c->y;
+    uint8_t entry[8];
+    for (int i = 0; i < 8; i++) entry[i] = rd1(c, (uint16_t)(X + i));
+    int width = rd1(c, (uint16_t)(Y + 10));
+    (void)entry;
+    if (site != 0xA62F && site != 0xB31F && site != 0xB35F && site != 0xB1EF && site != 0xB228) return;
+    if (site == 0xA62F || site == 0xB31F || site == 0xB35F) {
+        /* a full row was drawn: add WS_EXTRA columns on the left and on the right.
+           first map column as the game computes it: ((8,Y * scroll_lo) << 1) >> 8, minus 4 */
+        int hi, lo;
+        if (site == 0xA62F) { hi = rd1(c, (uint16_t)(dp + 0x80)); lo = rd1(c, (uint16_t)(dp + 0x81)); }
+        else                { hi = entry[1]; lo = entry[2]; }
+        int base = ((rd1(c, (uint16_t)(Y + 8)) * lo) << 1) >> 8 & 0xFF;
+        int origin = site == 0xA62F ? rd1(c, (uint16_t)(Y + 5)) : entry[5];
+        for (int side = 0; side < 2; side++) {
+            int ab = hi;
+            int col = ws_norm(&ab, side == 0 ? base - 4 - WS_EXTRA : base - 4 + 44, width);
+            int slot = side == 0 ? origin - 2 * WS_EXTRA : origin + 2 * 44;
+            ws_save(c);
+            wr1(c, (uint16_t)(dp + 0xAB), (uint8_t)ab);
+            wr1(c, (uint16_t)(dp + 0xAD), (uint8_t)col);
+            wr1(c, (uint16_t)(dp + 0xB2), WS_EXTRA);
+            wr1(c, (uint16_t)(X + 5), (uint8_t)(slot & 0x7E));
+            /* area start enters the row loop at A643; scrolled rows at B389 (which pops a saved byte) */
+            ws_run(c, site == 0xA62F ? 0xA643 : 0xB389, site == 0xA62F ? -1 : 0);
+            ws_restore(c);
+        }
+    } else if (site == 0xB1EF || site == 0xB228) {
+        /* a column was drawn at map column (<$AB,<$AD) into slot <$A9: draw the one WS_EXTRA further out */
+        int dir = site == 0xB1EF ? 1 : -1;
+        int ab = rd1(c, (uint16_t)(dp + 0xAB));
+        int col = ws_norm(&ab, rd1(c, (uint16_t)(dp + 0xAD)) + dir * WS_EXTRA, width);
+        uint8_t a9 = rd1(c, (uint16_t)(dp + 0xA9)), aa = rd1(c, (uint16_t)(dp + 0xAA));
+        ws_save(c);
+        wr1(c, (uint16_t)(dp + 0xAB), (uint8_t)ab);
+        wr1(c, (uint16_t)(dp + 0xAD), (uint8_t)col);
+        wr1(c, (uint16_t)(dp + 0xA9), a9);
+        wr1(c, (uint16_t)(dp + 0xAA), (uint8_t)((aa & 0x80) | ((aa + dir * 2 * WS_EXTRA) & 0x7E)));
+        ws_run(c, 0xB237, -1);
+        ws_restore(c);
+    }
+}
+
+/* sprites: after the game finishes its sprite list, rebuild it on a copy of the sub CPU with
+   widened horizontal limits, into the display copy of sprite RAM only */
+void rt_ws_hook2(M6809 *c, int site) {
+    (void)site;
+    if (c != &cpu2 || ws_active) return;
+    static uint8_t save_dp[256], save_stack[96];
+    uint16_t dp = (uint16_t)(c->dp << 8);
+    for (int i = 0; i < 256; i++) save_dp[i] = rd2(c, (uint16_t)(dp + i));
+    for (int i = 0; i < 96; i++) save_stack[i] = rd2(c, (uint16_t)(c->s - 96 + i));
+    int save_bank = bank2;
+    M6809 k = *c;
+    /* call 830D (build list), which returns into 848B (hide unused slots), which returns to 0000 */
+    k.s = (uint16_t)(c->s - 2); wr2(&k, k.s, 0x00); wr2(&k, (uint16_t)(k.s + 1), 0x00);
+    k.s -= 2; wr2(&k, k.s, 0x84); wr2(&k, (uint16_t)(k.s + 1), 0x8B);
+    k.pc = 0x830D; k.irq_line = 0; k.firq_line = 0; k.cc |= CC_I | CC_F; k.halted = 0;
+    k.bad_pc = ws_bad; k.cyc = 0; k.budget = 2000000;
+    ws_stop = 0; ws_active = 1; rt_clone = 1;
+    cpu2_run(&k);
+    ws_active = 0; rt_clone = 0;
+    if (!(ws_stop && k.pc == 0) && !err[0]) snprintf(err, sizeof err, "widescreen: sprite list rebuild did not return (pc %04X)", k.pc);
+    for (int i = 0; i < 256; i++) wr2(c, (uint16_t)(dp + i), save_dp[i]);
+    for (int i = 0; i < 96; i++) wr2(c, (uint16_t)(c->s - 96 + i), save_stack[i]);
+    bank2 = save_bank;
+}
+
 /* ---------------- ROM loading ---------------- */
 static const char *load(const char *dir, const char *name, uint8_t *dst, size_t n) {
     static char msg[512];
@@ -213,8 +349,8 @@ const char *machine_init(const char *romdir) {
 }
 
 void machine_reset(void) {
-    memset(shared, 0, sizeof shared); memset(cus30, 0, sizeof cus30); memset(spriteram, 0, sizeof spriteram);
-    memset(vram0, 0, sizeof vram0); memset(vram1, 0, sizeof vram1); memset(mcu_ram, 0, sizeof mcu_ram);
+    memset(shared, 0, sizeof shared); memset(cus30, 0, sizeof cus30); memset(spriteram, 0, sizeof spriteram); memset(dspriteram, 0, sizeof dspriteram);
+    memset(vram0, 0, sizeof vram0); memset(vram1, 0, sizeof vram1); memset(dvram0, 0, sizeof dvram0); memset(dvram1, 0, sizeof dvram1); memset(mcu_ram, 0, sizeof mcu_ram);
     memset(scroll0, 0, sizeof scroll0); memset(scroll1, 0, sizeof scroll1);
     bank1 = bank2 = copy_sprites = 0; backcolor = tilebank = 0;
     cpu1.cyc = cpu2.cyc = mcu.cyc = 0; frame = 0; frame_start = 0; err[0] = 0;
@@ -251,13 +387,16 @@ void machine_set_inputs(uint32_t b) {
 void machine_set_dips(uint8_t a, uint8_t b) { dswa = a; dswb = b; }
 
 static void take_snapshot(void) {
-    memcpy(snap_vram0, vram0, sizeof vram0); memcpy(snap_vram1, vram1, sizeof vram1); memcpy(snap_spr, spriteram, sizeof spriteram);
+    memcpy(snap_vram0, dvram0, sizeof dvram0); memcpy(snap_vram1, dvram1, sizeof dvram1); memcpy(snap_spr, dspriteram, sizeof dspriteram);
     snap.vram0 = snap_vram0; snap.vram1 = snap_vram1; snap.spriteram = snap_spr;
     for (int l = 0; l < 2; l++) {
         snap.xscroll0[l] = (uint16_t)(scroll0[l * 4] << 8 | scroll0[l * 4 + 1]); snap.yscroll0[l] = scroll0[l * 4 + 2];
         snap.xscroll1[l] = (uint16_t)(scroll1[l * 4] << 8 | scroll1[l * 4 + 1]); snap.yscroll1[l] = scroll1[l * 4 + 2];
     }
     snap.backcolor = backcolor; snap.tilebank = tilebank;
+    /* main CPU game state (direct page 5600, byte 02): 3 = attract demo, 6 = gameplay (scrolling levels);
+       other states are the title and static screens, shown 4:3 in the middle of a widescreen picture */
+    { uint8_t st = shared[0x1602]; snap.pillarbox = rt_widescreen && st != 3 && st != 6; }
 }
 
 void machine_run_frame(float *audio) {
@@ -267,7 +406,7 @@ void machine_run_frame(float *audio) {
             cpu1.irq_line = 1; cpu2.irq_line = 1; mcu.irq1_line = 1;
             take_snapshot();
             if (copy_sprites) {   /* sprite chip buffers its list at vblank (MAME copy_sprites) */
-                for (int i = 0; i < 0x800; i += 16) for (int j = 10; j < 16; j++) spriteram[i + j] = spriteram[i + j - 6];
+                for (int i = 0; i < 0x800; i += 16) for (int j = 10; j < 16; j++) { spriteram[i + j] = spriteram[i + j - 6]; dspriteram[i + j] = dspriteram[i + j - 6]; }
                 copy_sprites = 0;
             }
         }
@@ -291,6 +430,8 @@ void machine_render_wide(uint32_t *rgb, int width) {
 }
 const char *machine_error(void) { return err[0] ? err : NULL; }
 long machine_frame_count(void) { return frame; }
+void machine_set_widescreen(int on) { rt_widescreen = on ? 1 : 0; }
+int machine_widescreen(void) { return rt_widescreen; }
 
 /* debug: print layer priorities and the sprite list as the renderer sees it */
 void machine_debug_dump(void) {
@@ -309,4 +450,20 @@ void machine_debug_dump(void) {
         printf("spr %3d: live[4-9]=%02X %02X %02X %02X %02X %02X  buffered[10-15]=%02X %02X %02X %02X %02X %02X  pri(buffered)=%d pri(live)=%d\n",
                s / 16, p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15], p[14] >> 5, p[8] >> 5);
     }
+}
+
+/* debug: checksum of the CPUs' RAM (not video memory) to find where two runs diverge */
+uint32_t machine_ram_hash(void) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < (int)sizeof shared; i++) { if ((i >= 0x1500 && i < 0x1600) || (i >= 0x16A2 && i <= 0x16B2)) continue; h = (h ^ shared[i]) * 16777619u; }
+    for (int i = 0; i < (int)sizeof mcu_ram; i++) h = (h ^ mcu_ram[i]) * 16777619u;
+    for (int i = 0x140; i < 0x400; i++) h = (h ^ cus30[i]) * 16777619u;
+    return h;
+}
+
+void machine_dump_vram(const char *path) { FILE *f = fopen(path, "wb"); if (!f) return; fwrite(vram0, 1, sizeof vram0, f); fwrite(vram1, 1, sizeof vram1, f); fclose(f); }
+void machine_dump_ram(const char *path) {
+    FILE *f = fopen(path, "wb"); if (!f) return;
+    fwrite(shared, 1, sizeof shared, f); fwrite(cus30, 1, sizeof cus30, f); fwrite(mcu_ram, 1, sizeof mcu_ram, f);
+    fclose(f);
 }

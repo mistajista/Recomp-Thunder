@@ -61,6 +61,34 @@ static inline int tile_pixel(const uint8_t *gfx, int third, int code, int x, int
 #define MAXW 512
 static uint8_t prio[VIDEO_H][MAXW];
 static int OW = VIDEO_W, MARGIN = 0;   /* output width, extra pixels on the left */
+static int16_t xsrc[MAXW];             /* widescreen margins: screen column to sample (mirrors past the map edge) */
+
+/* Columns before the start / after the end of a level map are filled by the game with tile FF03
+   in every row. In the widescreen margins, mirror the nearest real columns into that void. */
+static void build_margin_map(const VideoState *v) {
+    for (int x = 0; x < OW; x++) xsrc[x] = (int16_t)(x - MARGIN);
+    if (MARGIN <= 0) return;
+    static uint8_t voidcol[64];
+    for (int c = 0; c < 64; c++) {
+        int all = 1;
+        for (int r = 0; r < 32 && all; r++) { int b = 2 * (r * 64 + c); if (v->vram0[b] != 0xFF || v->vram0[b + 1] != 0x03) all = 0; }
+        voidcol[c] = (uint8_t)all;
+    }
+    int xs = v->xscroll0[0], dx = 47;
+    #define ISVOID(ox) (voidcol[((((ox) + VIS_X0) + xs - dx) & 0x1FF) >> 3])
+    /* only when the original screen itself shows real level */
+    int real = 0; for (int ox = 0; ox < VIDEO_W; ox += 8) if (!ISVOID(ox)) { real = 1; break; }
+    if (!real) return;
+    for (int x = 0; x < OW; x++) {
+        int ox = x - MARGIN;
+        if (ox >= 0 && ox < VIDEO_W) continue;
+        if (!ISVOID(ox)) continue;
+        int b;   /* boundary: first real pixel walking back towards the original screen */
+        if (ox < 0) { b = ox; while (b < VIDEO_W && ISVOID(b)) b++; xsrc[x] = (int16_t)(2 * b - 1 - ox); }
+        else        { b = ox; while (b > 0 && ISVOID(b)) b--; xsrc[x] = (int16_t)(2 * b + 1 - ox); }
+    }
+    #undef ISVOID
+}
 
 static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer, int prival) {
     const uint8_t *vram = chip ? v->vram1 : v->vram0;
@@ -76,6 +104,7 @@ static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer
         for (int x = 0; x < OW; x++) {
             int ox = x - MARGIN;                    /* x in original-screen coordinates */
             if (hud && (ox < 0 || ox >= VIDEO_W)) continue;
+            if (!hud) ox = xsrc[x];
             int tx = ((ox + VIS_X0) + xs - dx) & 0x1FF;
             int idx = (ty >> 3) * 64 + (tx >> 3);
             int base = (layer << 12) + 2 * idx;
@@ -137,7 +166,18 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
 int debug_layer_mask = 0xF;   /* bit i = draw layer i (chip i>>1, layer i&1) */
 int debug_sprites = 1;
 void video_render_wide(const VideoState *v, uint32_t *out, int width) {
+    if (width > VIDEO_W && v->pillarbox) {     /* non-level screens: original picture, centred, black sides */
+        static uint32_t tmp[VIDEO_W * VIDEO_H];
+        VideoState o = *v; o.pillarbox = 0;
+        video_render_wide(&o, tmp, VIDEO_W);
+        int w = width > MAXW ? MAXW : width, m = (w - VIDEO_W) / 2;
+        for (int y = 0; y < VIDEO_H; y++)
+            for (int x = 0; x < w; x++)
+                out[y * w + x] = (x >= m && x < m + VIDEO_W) ? tmp[y * VIDEO_W + (x - m)] : 0xFF000000u;
+        return;
+    }
     OW = width > MAXW ? MAXW : width; MARGIN = (OW - VIDEO_W) / 2;
+    build_margin_map(v);
     uint32_t bg = palette[prom_tilelut[(8 * v->backcolor + 7) & 0x7FF]];
     for (int i = 0; i < OW * VIDEO_H; i++) out[i] = bg;
     memset(prio, 0, sizeof prio);

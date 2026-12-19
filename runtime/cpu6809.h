@@ -22,6 +22,7 @@ struct M6809 {
     void (*bad_pc)(M6809 *c);   /* called when execution reaches an address that was not recompiled */
     void *user;
     int halted;
+    uint16_t ipc;         /* debug builds only: address of the instruction being executed */
 };
 
 #define D(c) ((uint16_t)((c)->a << 8 | (c)->b))

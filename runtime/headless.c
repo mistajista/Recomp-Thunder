@@ -6,7 +6,11 @@
 #include <stdint.h>
 #include <time.h>
 #include "machine.h"
-extern FILE *vram_log;
+extern FILE *vram_log, *cmd_log, *vread_log;
+extern int watch_lo, watch_hi;
+void machine_dump_vram(const char *path);
+uint32_t machine_ram_hash(void);
+void machine_dump_ram(const char *path);
 void machine_debug_dump(void);
 extern int debug_layer_mask, debug_sprites;
 
@@ -22,15 +26,24 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s <rom dir> <frames> [dump_every] [input_script]\n", argv[0]); return 1; }
     if (getenv("LAYERS")) debug_layer_mask = (int)strtol(getenv("LAYERS"), 0, 16);
     if (getenv("NOSPR")) debug_sprites = 0;
+    if (getenv("WATCH")) sscanf(getenv("WATCH"), "%x-%x", &watch_lo, &watch_hi);
+    if (getenv("VREADLOG")) vread_log = fopen(getenv("VREADLOG"), "w");
+    if (getenv("CMDLOG")) cmd_log = fopen(getenv("CMDLOG"), "w");
     if (getenv("VRAMLOG")) vram_log = fopen(getenv("VRAMLOG"), "w");
     const char *e = machine_init(argv[1]);
     if (e) { fprintf(stderr, "%s\n", e); return 1; }
+    if (getenv("WIDE")) { machine_set_widescreen(1); machine_reset(); }
     if (getenv("DSWA")) machine_set_dips((uint8_t)strtol(getenv("DSWA"), 0, 16), getenv("DSWB") ? (uint8_t)strtol(getenv("DSWB"), 0, 16) : 0xFF);
     long frames = atol(argv[2]), every = argc > 3 ? atol(argv[3]) : 0;
     long script_frame[4096]; uint32_t script_bits[4096]; int nscript = 0, si = 0;
     if (argc > 4) {
         FILE *s = fopen(argv[4], "r");
-        while (s && nscript < 4096 && fscanf(s, "%ld %x", &script_frame[nscript], &script_bits[nscript]) == 2) nscript++;
+        char line[128];
+        while (s && nscript < 4096 && fgets(line, sizeof line, s)) {
+            int w;
+            if (sscanf(line, "W %d", &w) == 1) { machine_set_widescreen(w); machine_reset(); continue; }   /* recorded widescreen state */
+            if (sscanf(line, "%ld %x", &script_frame[nscript], &script_bits[nscript]) == 2) nscript++;
+        }
         if (s) fclose(s);
     }
     FILE *wav = fopen("audio.wav", "wb"); write_wav_header(wav, 0);
@@ -40,6 +53,9 @@ int main(int argc, char **argv) {
     for (long f = 0; f < frames; f++) {
         while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
         machine_run_frame(buf);
+        if (getenv("RAMRANGE")) { long a0, a1; if (sscanf(getenv("RAMRANGE"), "%ld-%ld", &a0, &a1) == 2 && f >= a0 && f <= a1) { char n[64]; snprintf(n, sizeof n, "ram_%05ld.bin", f); machine_dump_ram(n); } }
+        if (getenv("RAMDUMP") && f == atol(getenv("RAMDUMP"))) { machine_dump_ram("ram.bin"); machine_dump_vram("vram.bin"); }
+        if (getenv("HASHLOG")) printf("H %ld %08X\n", f, machine_ram_hash());
         for (int i = 0; i < AUDIO_SAMPLES_PER_FRAME; i++) {
             float v = buf[i]; if (v < 0 ? -v > peak : v > peak) peak = v < 0 ? -v : v;
             int16_t s = (int16_t)(v * 32767); fwrite(&s, 2, 1, wav);

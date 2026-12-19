@@ -10,6 +10,7 @@ Usage: gen6809.py <cpu1|cpu2> <rom_dir> <out_dir>
 import sys, os, re
 sys.path.insert(0, os.path.dirname(__file__))
 import dis6809 as D
+import patches as P
 
 REG16 = {'X': 'c->x', 'Y': 'c->y', 'U': 'c->u', 'S': 'c->s'}
 TFR_REGS = {'D': ('D', 16), 'X': ('c->x', 16), 'Y': ('c->y', 16), 'U': ('c->u', 16), 'S': ('c->s', 16),
@@ -191,11 +192,28 @@ def main():
            '    if (c->cyc >= c->budget || c->halted) return;',
            '    { int n = take_interrupts(c); if (n) { c->cyc += n; goto dispatch; } }',
            '    switch (c->pc) {']
+    pt = P.patches_for(cpu)
+    switches = sorted({v[0] for v in pt.values()})
+    out.insert(2, ''.join(f'extern int {sw};\n' for sw in switches) + P.HOOK_DECLS.get(cpu, ''))
     for k, (a, i) in enumerate(fixed):
         body, cy, end = gen_insn(i)
+        if a in pt:
+            sw, kind, data = pt[a]
+            if kind == 'pre':
+                body = f'if ({sw}) {{ {data} }} {body}'
+            elif kind == 'imm':
+                old, new = data
+                w = 4 if old > 0xFF or new > 0xFF else 2
+                tok_old, tok_new = f'0x{old:0{w}X}', f'0x{new:0{w}X}'
+                if tok_old not in body: raise ValueError(f'patch {a:04X}: {tok_old} not in {body}')
+                pbody = body.replace(tok_old, tok_new)
+            else:
+                pbody = data
+            if kind != 'pre': body = f'if ({sw}) {{ {pbody} }} else {{ {body} }}'
         lab = labels.get((None, a))
         cmt = f'{i.text}' + (f'  [{lab}]' if lab else '')
         out.append(f'    case 0x{a:04X}: /* {cmt} */')
+        if os.environ.get('DEBUG_PC'): out.append(f'        c->ipc = 0x{a:04X};')
         if body: out.append(f'        {{ {body} }}')
         if 'goto dispatch' in body and not end:
             out.append(f'        c->cyc += {cy};')

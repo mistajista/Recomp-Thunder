@@ -17,8 +17,11 @@ built executables are derived from those ROMs and are deliberately excluded (see
 - Deterministic: every session records `input_log.txt`, which replays frame-exactly headless.
 - Every recompiled 6809 instruction is cross-checked against an independent interpreter
   (`runtime/difftest6809.c`).
-- In progress: true widescreen (renderer done; game-logic patches for background streaming and
-  object spawning under way), mod hooks, DIP switch settings.
+- True 16:9 widescreen (F5): the extra columns and sprites are drawn by re-running the game's own
+  drawing code on a copy of the CPU, so game logic and timing are untouched. Title screens are
+  pillarboxed, the void left of a level start is mirrored, and the player's shots reach the
+  16:9 edges (the one widescreen-only gameplay change). 4:3 mode is frame-exact to the arcade.
+- Planned: mod hooks, DIP switch settings.
 
 ## How it works
 

@@ -18,6 +18,7 @@ typedef struct {
     uint16_t xscroll0[2], xscroll1[2];    /* includes priority in bits 9-11 */
     uint8_t yscroll0[2], yscroll1[2];
     uint8_t backcolor, tilebank;
+    uint8_t pillarbox;                    /* widescreen output, but show the original 4:3 picture centred */
 } VideoState;
 
 void video_init(const VideoRoms *r);

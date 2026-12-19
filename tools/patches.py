@@ -1,0 +1,46 @@
+"""Run-time switchable patches applied by the recompilers.
+
+Each entry: address -> (switch, kind, data)
+  kind 'imm':  replace the instruction's immediate value: data = (old, new)
+  kind 'c':    C code to run instead of the instruction's body
+  kind 'pre':  C code to run before the instruction (the original still runs)
+The patched form is used when the named global switch is non-zero.
+"""
+
+# Widescreen: the game itself is left completely unmodified (same code paths, same timing).
+# After each of its own background-drawing calls returns, the runtime runs the same routine
+# on a copy of the CPU, aimed at the extra columns beyond its 44-column window, with the
+# cycles not counted and all state other than the new tiles restored (runtime/machine.c,
+# rt_ws_hook). Hook sites:
+WIDESCREEN = {
+    'cpu1': {
+        0xA62F: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xA62F);'),   # area start: after each row (BSR A63F)
+        0xB1EF: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xB1EF);'),   # column scrolled in on the right (BSR B237)
+        0xB228: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xB228);'),   # column scrolled in on the left (BSR B237)
+        0xB31F: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xB31F);'),   # row scrolled in (BSR B36E)
+        0xB35F: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xB35F);'),   # row scrolled in, other direction
+    },
+    # Sprites: the game drops object pieces more than ~32 px outside the 288 px screen when it
+    # builds the sprite list. After it finishes the list (RTS of sub_848B), the runtime rebuilds
+    # it on a copy of the sub CPU into a display-only copy of sprite RAM, with these limits
+    # widened by 64 px each side (active only inside that copy: rt_clone).
+    'cpu2': {
+        0x849A: ('rt_widescreen', 'pre', 'rt_ws_hook2(c, 0x849A);'),
+        0x8380: ('rt_clone', 'imm', (0x0140, 0x0180)),   # piece routine 8343: x < 320 -> x < 384
+        0x8386: ('rt_clone', 'imm', (0xFFE0, 0xFFA0)),   #                     x >= -32 -> x >= -96
+        0x839F: ('rt_clone', 'imm', (0x0140, 0x0180)),   #   (mirrored objects)
+        0x83A5: ('rt_clone', 'imm', (0xFFE0, 0xFFA0)),
+        0x8455: ('rt_clone', 'imm', (0x011F, 0x015F)),   # piece routine 8423: x <= 287 -> x <= 351
+        0x845B: ('rt_clone', 'imm', (0xFFE1, 0xFFA1)),   #                     x >= -31 -> x >= -95
+        0x83E8: ('rt_clone', 'imm', (0xFE00, 0xFA00)),   # piece routine 83D5 (x in 1/16 px): -32 -> -96
+        0x83EE: ('rt_clone', 'imm', (0x1400, 0x1800)),   #                                    320 -> 384
+        # Gameplay change (widescreen only): the player's shots are removed at x >= 288 px or
+        # x < -16 px (sub_D410); widen to the 16:9 edges (336 / -64) so they cross the whole view.
+        0xD42B: ('rt_widescreen', 'imm', (0x1200, 0x1500)),
+        0xD416: ('rt_widescreen', 'imm', (0xFF00, 0xFC00)),
+    },
+}
+HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\n'}
+
+def patches_for(cpu):
+    return WIDESCREEN.get(cpu, {})
