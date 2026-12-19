@@ -1,0 +1,27 @@
+#ifndef VIDEO_H_INCLUDED
+#define VIDEO_H_INCLUDED
+#include <stdint.h>
+#define VIDEO_W 288
+#define VIDEO_H 224
+
+typedef struct {
+    const uint8_t *tiles0_a, *tiles0_b;   /* rt1_7.7r (64K), rt1_8.7s (32K) */
+    const uint8_t *tiles1_a, *tiles1_b;   /* rt1_5.4r (32K), rt1_6.4s (16K) */
+    const uint8_t *sprites;               /* rt1_9 .. rt1_16 (512K) */
+    const uint8_t *prom_rg, *prom_b;      /* rt1-1.3r, rt1-2.3s */
+    const uint8_t *prom_tilelut, *prom_sprlut, *prom_addr;   /* rt1-3.4v, rt1-4.5v, rt1-5.6u */
+} VideoRoms;
+
+typedef struct {
+    const uint8_t *vram0, *vram1;         /* 0x2000 each: tilemap chips 0 and 1 */
+    const uint8_t *spriteram;             /* 0x800 */
+    uint16_t xscroll0[2], xscroll1[2];    /* includes priority in bits 9-11 */
+    uint8_t yscroll0[2], yscroll1[2];
+    uint8_t backcolor, tilebank;
+} VideoState;
+
+void video_init(const VideoRoms *r);
+void video_render(const VideoState *v, uint32_t *out);
+/* wider output centred on the original screen; width <= 512, out is width x VIDEO_H */
+void video_render_wide(const VideoState *v, uint32_t *out, int width);
+#endif

@@ -1,0 +1,152 @@
+/* video.c - Namco System 86 video for Rolling Thunder: two CUS42/43 dual tilemaps,
+ * CUS35/CUS39 sprites, PROM palette. Behaviour follows MAME (namcos86_v.cpp,
+ * namco_cus4xtmap.cpp, namcos1_sprite.cpp, tilemap.cpp scroll handling).
+ *
+ * Output is a 32-bit RGB frame of the visible area: 288 x 224.
+ */
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include "video.h"
+
+static uint8_t tiles0[0x18000], tiles1[0xC000];   /* MAME-shuffled planar tile data */
+static uint8_t sprites[0x80000];
+static uint8_t prom_tilelut[0x800], prom_sprlut[0x800], prom_addr[0x20];
+static uint32_t palette[512];
+
+/* ---- set-up ---- */
+static void shuffle_tiles(uint8_t *gfx, int total) {
+    int size = total * 2 / 3;
+    static uint8_t buf[0x10000];
+    memcpy(buf, gfx, size);
+    uint8_t *d1 = gfx, *d2 = gfx + size / 2, *mono = gfx + size;
+    for (int i = 0; i < size; i += 2) {
+        uint8_t a = buf[i], b = buf[i + 1];
+        *d1++ = (uint8_t)((a << 4) | (b & 0x0F));
+        *d2++ = (uint8_t)((a & 0xF0) | (b >> 4));
+        *mono ^= 0xFF; mono++;
+    }
+}
+
+void video_init(const VideoRoms *r) {
+    memcpy(tiles0, r->tiles0_a, 0x10000); memcpy(tiles0 + 0x10000, r->tiles0_b, 0x8000);
+    memcpy(tiles1, r->tiles1_a, 0x8000);  memcpy(tiles1 + 0x8000, r->tiles1_b, 0x4000);
+    shuffle_tiles(tiles0, 0x18000); shuffle_tiles(tiles1, 0xC000);
+    memcpy(sprites, r->sprites, 0x80000);
+    memcpy(prom_tilelut, r->prom_tilelut, 0x800); memcpy(prom_sprlut, r->prom_sprlut, 0x800);
+    memcpy(prom_addr, r->prom_addr, 0x20);
+    /* resistor network 2200/1000/470/220 ohm, normalised so all-on = 255 (MAME compute_resistor_weights) */
+    const double res[4] = {2200, 1000, 470, 220}; double w[4], sum = 0;
+    for (int i = 0; i < 4; i++) sum += 1.0 / res[i];
+    for (int i = 0; i < 4; i++) w[i] = 255.0 * (1.0 / res[i]) / sum;
+    for (int i = 0; i < 512; i++) {
+        uint8_t rg = r->prom_rg[i], bl = r->prom_b[i];
+        double rr = 0, gg = 0, bb = 0;
+        for (int k = 0; k < 4; k++) { rr += (rg >> k & 1) * w[k]; gg += (rg >> (4 + k) & 1) * w[k]; bb += (bl >> k & 1) * w[k]; }
+        int R = (int)(rr + 0.5), G = (int)(gg + 0.5), B = (int)(bb + 0.5);
+        palette[i] = 0xFF000000u | (uint32_t)(R << 16 | G << 8 | B);
+    }
+}
+
+/* ---- tile pixel fetch (gfx_8x8x3_planar after the shuffle) ---- */
+static inline int tile_pixel(const uint8_t *gfx, int third, int code, int x, int y) {
+    int o = code * 8 + y; int bit = 7 - x;
+    return ((gfx[2 * third + o] >> bit & 1) << 2) | ((gfx[third + o] >> bit & 1) << 1) | (gfx[o] >> bit & 1);
+}
+
+/* visible area in MAME bitmap coordinates */
+#define VIS_X0 67
+#define VIS_Y0 16
+
+#define MAXW 512
+static uint8_t prio[VIDEO_H][MAXW];
+static int OW = VIDEO_W, MARGIN = 0;   /* output width, extra pixels on the left */
+
+static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer, int prival) {
+    const uint8_t *vram = chip ? v->vram1 : v->vram0;
+    const uint8_t *gfx = chip ? tiles1 : tiles0;
+    int third = chip ? 0x4000 : 0x8000;
+    int xs = chip ? v->xscroll1[layer] : v->xscroll0[layer];
+    int ys = chip ? v->yscroll1[layer] : v->yscroll0[layer];
+    int dx = (chip ? 46 : 47) + (layer ? 2 : 0);   /* set_offset + adj[] */
+    int dy = -9;
+    int hud = (chip == 1 && layer == 1);        /* fixed status layer: keep it to the original 288 columns */
+    for (int y = 0; y < VIDEO_H; y++) {
+        int ty = ((y + VIS_Y0) + ys - dy) & 0xFF;
+        for (int x = 0; x < OW; x++) {
+            int ox = x - MARGIN;                    /* x in original-screen coordinates */
+            if (hud && (ox < 0 || ox >= VIDEO_W)) continue;
+            int tx = ((ox + VIS_X0) + xs - dx) & 0x1FF;
+            int idx = (ty >> 3) * 64 + (tx >> 3);
+            int base = (layer << 12) + 2 * idx;
+            int code = vram[base] | ((vram[base + 1] & 3) << 8), attr = vram[base + 1];
+            if (!chip)
+                code = (code & 0xFF) | (((prom_addr[((layer & 1) << 4) + (((code >> 8) & 3) << 2)] & 0x0E) >> 1) << 8) | (v->tilebank << 11);
+            else
+                code = (code & 0xFF) | (((prom_addr[((layer & 1) << 4) + ((code >> 8) & 3)] & 0xE0) >> 5) << 8);
+            int pix = tile_pixel(gfx, third, code, tx & 7, ty & 7);
+            if (pix == 7) continue;                   /* transparent pen */
+            out[y * OW + x] = palette[prom_tilelut[(attr * 8 + pix) & 0x7FF]];
+            prio[y][x] = (uint8_t)prival;
+        }
+    }
+}
+
+static void draw_sprites(const VideoState *v, uint32_t *out) {
+    static const int ssize[4] = {16, 8, 32, 4};
+    const uint8_t *sr = v->spriteram;
+    int xoffs = sr[0x7F5] + ((sr[0x7F4] & 1) << 8), yoffs = sr[0x7F7];
+    for (int s = 0x800 - 0x20; s >= 0; s -= 0x10) {
+        const uint8_t *src = sr + s;
+        uint8_t a1 = src[10], a2 = src[14]; int color = src[12];
+        int flipx = a1 >> 5 & 1, flipy = a2 & 1;
+        int sizex = ssize[(a1 & 0xC0) >> 6], sizey = ssize[(a2 & 0x06) >> 1];
+        int tx = (a1 & 0x18) & ~(sizex - 1), ty = (a2 & 0x18) & ~(sizey - 1);
+        int sx = src[13] + ((color & 1) << 8), sy = -src[15] - sizey;
+        int code = (src[11] & 127) + (a1 & 7) * 128;
+        int pri = (a2 & 0xE0) >> 5;
+        /* MAME drawgfx prio_transpen: "high bit of the mask is implicitly on", so a pixel already
+           taken by a sprite (priority 31) can't be overdrawn: earlier-drawn (higher-numbered) sprites win */
+        uint32_t pmask = ((0xFFu << (pri + 1)) & 0xFF) | (1u << 31);
+        color >>= 1;
+        sx += xoffs; sy -= yoffs; sy++;
+        sx &= 0x1FF; sy = ((sy + 16) & 0xFF) - 16;
+        const uint8_t *g = sprites + code * 512;
+        for (int yy = 0; yy < sizey; yy++) {
+            int py = sy + yy - VIS_Y0; if (py < 0 || py >= VIDEO_H) continue;
+            int gy = ty + (flipy ? sizey - 1 - yy : yy);
+            for (int xx = 0; xx < sizex; xx++) {
+                int px = (((sx + xx) & 0x1FF) - VIS_X0);
+                /* 9-bit sprite x wraps at 512: map into a window centred on the original screen */
+                if (px < -MARGIN - 64) px += 512; else if (px >= 512 - MARGIN - 64) px -= 512;
+                px += MARGIN; if (px < 0 || px >= OW) continue;
+                int gx = tx + (flipx ? sizex - 1 - xx : xx);
+                int off = ((gy >> 4) * 256) + ((gx >> 4) * 128) + (gy & 15) * 8 + ((gx & 15) >> 1);
+                int pix = (gx & 1) ? (g[off] & 0x0F) : (g[off] >> 4);
+                if (pix == 15) continue;
+                /* MAME PIXEL_OP_REBASE_TRANSPEN_PRIORITY: draw only if no higher layer is there,
+                   but mark the pixel as taken by a sprite either way */
+                if (!((1u << (prio[py][px] & 0x1F)) & pmask))
+                    out[py * OW + px] = palette[256 + prom_sprlut[(color * 16 + pix) & 0x7FF]];
+                prio[py][px] = 0x1F;
+            }
+        }
+    }
+}
+
+int debug_layer_mask = 0xF;   /* bit i = draw layer i (chip i>>1, layer i&1) */
+int debug_sprites = 1;
+void video_render_wide(const VideoState *v, uint32_t *out, int width) {
+    OW = width > MAXW ? MAXW : width; MARGIN = (OW - VIDEO_W) / 2;
+    uint32_t bg = palette[prom_tilelut[(8 * v->backcolor + 7) & 0x7FF]];
+    for (int i = 0; i < OW * VIDEO_H; i++) out[i] = bg;
+    memset(prio, 0, sizeof prio);
+    for (int layer = 0; layer < 8; layer++)
+        for (int i = 3; i >= 0; i--) {
+            int chip = i >> 1, l = i & 1;
+            int xs = chip ? v->xscroll1[l] : v->xscroll0[l];
+            if (((xs & 0x0E00) >> 9) == layer && (debug_layer_mask >> i & 1)) draw_tilemap(v, out, chip, l, layer);
+        }
+    if (debug_sprites) draw_sprites(v, out);
+}
+void video_render(const VideoState *v, uint32_t *out) { video_render_wide(v, out, VIDEO_W); }

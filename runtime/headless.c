@@ -1,0 +1,63 @@
+/* headless.c - run the machine without a window: writes PPM frames and a WAV of the audio.
+ * usage: headless <rom dir> <frames> [dump_every] [input_script]
+ * input script lines: "<frame> <hex input bits>" (bits as in machine.h) */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <time.h>
+#include "machine.h"
+extern FILE *vram_log;
+void machine_debug_dump(void);
+extern int debug_layer_mask, debug_sprites;
+
+static void write_wav_header(FILE *f, uint32_t nsamples) {
+    uint32_t data = nsamples * 2, riff = 36 + data, rate = AUDIO_RATE, byterate = AUDIO_RATE * 2, fmt = 16;
+    uint16_t pcm = 1, ch = 1, align = 2, bits = 16;
+    fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); fwrite(&fmt, 4, 1, f);
+    fwrite(&pcm, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&rate, 4, 1, f); fwrite(&byterate, 4, 1, f);
+    fwrite(&align, 2, 1, f); fwrite(&bits, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: %s <rom dir> <frames> [dump_every] [input_script]\n", argv[0]); return 1; }
+    if (getenv("LAYERS")) debug_layer_mask = (int)strtol(getenv("LAYERS"), 0, 16);
+    if (getenv("NOSPR")) debug_sprites = 0;
+    if (getenv("VRAMLOG")) vram_log = fopen(getenv("VRAMLOG"), "w");
+    const char *e = machine_init(argv[1]);
+    if (e) { fprintf(stderr, "%s\n", e); return 1; }
+    if (getenv("DSWA")) machine_set_dips((uint8_t)strtol(getenv("DSWA"), 0, 16), getenv("DSWB") ? (uint8_t)strtol(getenv("DSWB"), 0, 16) : 0xFF);
+    long frames = atol(argv[2]), every = argc > 3 ? atol(argv[3]) : 0;
+    long script_frame[4096]; uint32_t script_bits[4096]; int nscript = 0, si = 0;
+    if (argc > 4) {
+        FILE *s = fopen(argv[4], "r");
+        while (s && nscript < 4096 && fscanf(s, "%ld %x", &script_frame[nscript], &script_bits[nscript]) == 2) nscript++;
+        if (s) fclose(s);
+    }
+    FILE *wav = fopen("audio.wav", "wb"); write_wav_header(wav, 0);
+    static float buf[AUDIO_SAMPLES_PER_FRAME]; static uint32_t rgb[512 * VIDEO_H];
+    uint32_t total = 0; float peak = 0;
+    clock_t t0 = clock();
+    for (long f = 0; f < frames; f++) {
+        while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
+        machine_run_frame(buf);
+        for (int i = 0; i < AUDIO_SAMPLES_PER_FRAME; i++) {
+            float v = buf[i]; if (v < 0 ? -v > peak : v > peak) peak = v < 0 ? -v : v;
+            int16_t s = (int16_t)(v * 32767); fwrite(&s, 2, 1, wav);
+        }
+        total += AUDIO_SAMPLES_PER_FRAME;
+        if (every && f % every == 0) {
+            if (getenv("DEBUG_PRI")) { printf("=== frame %ld\n", f); machine_debug_dump(); }
+            int W = getenv("WIDTH") ? atoi(getenv("WIDTH")) : VIDEO_W;
+            machine_render_wide(rgb, W);
+            char n[64]; snprintf(n, sizeof n, "frame_%05ld.ppm", f);
+            FILE *o = fopen(n, "wb"); fprintf(o, "P6\n%d %d\n255\n", W, VIDEO_H);
+            for (int i = 0; i < W * VIDEO_H; i++) { uint8_t p[3] = {rgb[i] >> 16, rgb[i] >> 8, rgb[i]}; fwrite(p, 1, 3, o); }
+            fclose(o);
+        }
+        if (machine_error()) { fprintf(stderr, "%s\n", machine_error()); break; }
+    }
+    fseek(wav, 0, SEEK_SET); write_wav_header(wav, total); fclose(wav);
+    double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    printf("%ld frames in %.2f s CPU time (%.0f fps), audio peak %.3f\n", machine_frame_count(), secs, machine_frame_count() / secs, peak);
+    return 0;
+}

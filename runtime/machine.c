@@ -1,0 +1,312 @@
+/* machine.c - Rolling Thunder board: memory maps (from MAME namcos86.cpp), interrupts,
+ * inputs, and the three recompiled CPUs run in tight lockstep. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "machine.h"
+#include "sound.h"
+#include "cpu6809.h"
+/* the 6301 header reuses some helper names; rename them for this file */
+#define RD8 RD8_6301
+#define WR8 WR8_6301
+#define RD16 RD16_6301
+#define WR16 WR16_6301
+#define D D_6301
+#define setD setD_6301
+#undef C_BHI
+#undef C_BLS
+#undef C_BCC
+#undef C_BCS
+#undef C_BNE
+#undef C_BEQ
+#undef C_BVC
+#undef C_BVS
+#undef C_BPL
+#undef C_BMI
+#undef C_BGE
+#undef C_BLT
+#undef C_BGT
+#undef C_BLE
+#include "cpu6301.h"
+#undef RD8
+#undef WR8
+#undef RD16
+#undef WR16
+#undef D
+#undef setD
+
+void cpu1_run(M6809 *c);
+void cpu2_run(M6809 *c);
+void mcu_run(M6301 *c);
+
+#define CYCLES_PER_FRAME 25344                 /* 1.536 MHz / 60.606 Hz */
+#define VBLANK_AT (CYCLES_PER_FRAME * 240 / 264)
+#define SLICE 4                                /* MAME uses a clock/4 quantum for this game */
+
+static uint8_t rom1[0x8000], rom2[0x10000], banks1[0x40000], mcu_int[0x1000], mcu_ext[0x8000];
+static uint8_t voice_rom[0x80000];
+static uint8_t gfx_t0a[0x10000], gfx_t0b[0x8000], gfx_t1a[0x8000], gfx_t1b[0x4000], gfx_spr[0x80000], proms[0x1420];
+
+static uint8_t shared[0x1800], cus30[0x400], spriteram[0x800], vram0[0x2000], vram1[0x2000], mcu_ram[0xC00];
+static int bank1, bank2, copy_sprites;
+static uint8_t scroll0[8], scroll1[8], backcolor, tilebank;
+static uint8_t in0 = 0xFF, in1 = 0xFF, in2 = 0xFF, dswa = 0xFF, dswb = 0xFF;
+static M6809 cpu1, cpu2;
+static M6301 mcu;
+static long frame;
+static int64_t frame_start;
+static char err[256];
+
+/* snapshot of the video state at vblank */
+static uint8_t snap_vram0[0x2000], snap_vram1[0x2000], snap_spr[0x800];
+static VideoState snap;
+
+/* debug: log background tile writes with the layer's scroll at that moment */
+FILE *vram_log;
+static int log_cpu;
+static void log_vram(int chip, uint16_t off) {
+    if (!vram_log) return;
+    int layer = (off >> 12) & 1, tile = (off & 0xFFF) >> 1, col = tile & 63, row = tile >> 6;
+    uint8_t *sc = chip ? scroll1 : scroll0;
+    int xs = (sc[layer * 4] << 8 | sc[layer * 4 + 1]) & 0x1FF;
+    fprintf(vram_log, "%ld %d %d %d %d %d %d\n", frame, chip, layer, col, row, xs, log_cpu);
+}
+static int cyc_in_frame(int64_t cyc) { int c = (int)(cyc - frame_start); return c < 0 ? 0 : c; }
+
+/* ---------------- main CPU ---------------- */
+static uint8_t rd1(M6809 *c, uint16_t a) {
+    (void)c;
+    if (a < 0x2000) return vram0[a];
+    if (a < 0x4000) return vram1[a - 0x2000];
+    if (a < 0x4400) return cus30[a - 0x4000];
+    if (a < 0x5800) return shared[a - 0x4000];
+    if (a < 0x6000) return spriteram[a - 0x5800];
+    if (a < 0x8000) return banks1[bank1 * 0x2000 + (a - 0x6000)];
+    return rom1[a - 0x8000];
+}
+static void wr1(M6809 *c, uint16_t a, uint8_t v) {
+    if (a < 0x2000) { vram0[a] = v; log_cpu = 1; log_vram(0, a); return; }
+    if (a < 0x4000) { vram1[a - 0x2000] = v; log_cpu = 1; log_vram(1, a - 0x2000); return; }
+    if (a < 0x4400) {
+        cus30[a - 0x4000] = v;
+        if (a >= 0x4100 && a < 0x4140) sound_cus30_write(cyc_in_frame(c->cyc), a - 0x4100, v);
+        return;
+    }
+    if (a < 0x5800) { shared[a - 0x4000] = v; return; }
+    if (a < 0x6000) { spriteram[a - 0x5800] = v; if (a == 0x5FF2) copy_sprites = 1; return; }
+    if (a < 0x8000) {
+        int sel = (a & 0x1E00) >> 9;
+        if (sel < 4) sound_voice_write(cyc_in_frame(c->cyc), sel, v);
+        else if (sel == 4) bank1 = v & 0x1F;
+        return;
+    }
+    if (a == 0x8400) { cpu1.irq_line = 0; return; }
+    if (a >= 0x8800 && a < 0x9000) { tilebank = (a >> 10) & 1; return; }
+    if (a >= 0x9000 && a <= 0x9006) { scroll0[a & 7] = v; return; }
+    if (a >= 0x9400 && a <= 0x9406) { scroll1[a & 7] = v; return; }
+    if (a == 0xA000) { backcolor = v; return; }
+}
+/* ---------------- sub CPU ---------------- */
+static uint8_t rd2(M6809 *c, uint16_t a) {
+    (void)c;
+    if (a < 0x1800) return shared[a];
+    if (a < 0x2000) return spriteram[a - 0x1800];
+    if (a < 0x4000) return vram0[a - 0x2000];
+    if (a < 0x6000) return vram1[a - 0x4000];
+    if (a < 0x8000) return rom2[bank2 * 0x2000 + (a - 0x6000)];
+    return rom2[a];
+}
+static void wr2(M6809 *c, uint16_t a, uint8_t v) {
+    (void)c;
+    if (a < 0x1800) { shared[a] = v; return; }
+    if (a < 0x2000) { spriteram[a - 0x1800] = v; if (a == 0x1FF2) copy_sprites = 1; return; }
+    if (a < 0x4000) { vram0[a - 0x2000] = v; log_cpu = 2; log_vram(0, a - 0x2000); return; }
+    if (a < 0x6000) { vram1[a - 0x4000] = v; log_cpu = 2; log_vram(1, a - 0x4000); return; }
+    if (a == 0x8800) { cpu2.irq_line = 0; return; }
+    if (a == 0xD803) { bank2 = v & 3; return; }
+}
+/* ---------------- MCU ---------------- */
+static uint8_t dsw0(void) {
+    int hi = ((dswa & 0x01) << 4) | ((dswa & 0x04) << 3) | ((dswa & 0x10) << 2) | ((dswa & 0x40) << 1);
+    int lo = (dswb & 0x01) | ((dswb & 0x04) >> 1) | ((dswb & 0x10) >> 2) | ((dswb & 0x40) >> 3);
+    return (uint8_t)(hi | lo);
+}
+static uint8_t dsw1(void) {
+    int hi = ((dswa & 0x02) << 3) | ((dswa & 0x08) << 2) | ((dswa & 0x20) << 1) | (dswa & 0x80);
+    int lo = ((dswb & 0x02) >> 1) | ((dswb & 0x08) >> 2) | ((dswb & 0x20) >> 3) | ((dswb & 0x80) >> 4);
+    return (uint8_t)(hi | lo);
+}
+static uint8_t rdm(M6301 *c, uint16_t a) {
+    (void)c;
+    if (a >= 0xF000) return mcu_int[a - 0xF000];
+    if (a >= 0x4000 && a < 0xC000) return mcu_ext[a - 0x4000];
+    if (a >= 0x1000 && a < 0x1400) return cus30[a - 0x1000];
+    if (a >= 0x1400 && a < 0x2000) return mcu_ram[a - 0x1400];
+    if (a == 0x2000 || a == 0x2001) return 0;          /* YM2151 status: never busy */
+    if (a == 0x2020) return in0;
+    if (a == 0x2021) return in1;
+    if (a == 0x2030) return dsw0();
+    if (a == 0x2031) return dsw1();
+    return 0xFF;
+}
+static void wrm(M6301 *c, uint16_t a, uint8_t v) {
+    if (a >= 0x1000 && a < 0x1400) {
+        cus30[a - 0x1000] = v;
+        if (a >= 0x1100 && a < 0x1140) sound_cus30_write(cyc_in_frame(c->cyc), a - 0x1100, v);
+        return;
+    }
+    if (a >= 0x1400 && a < 0x2000) { mcu_ram[a - 0x1400] = v; return; }
+    if (a == 0x2000) { sound_ym_write(cyc_in_frame(c->cyc), 0, v); return; }
+    if (a == 0x2001) { sound_ym_write(cyc_in_frame(c->cyc), 1, v); return; }
+}
+/* port 1 = IN2 for the pins set as inputs; port 2 inputs read high (MAME: "leds won't work otherwise") */
+static uint8_t mcu_port_rd(M6301 *c, int port) {
+    uint8_t ddr = c->regs[port == 1 ? 0 : 1], latch = c->regs[port == 1 ? 2 : 3];
+    uint8_t in = port == 1 ? in2 : 0xFF;
+    return (uint8_t)((latch & ddr) | (in & ~ddr));
+}
+
+static void bad6809(M6809 *c) {
+    snprintf(err, sizeof err, "%s reached non-recompiled address %04X in frame %ld", c == &cpu1 ? "Main CPU" : "Sub CPU", c->pc, frame);
+    c->halted = 1;
+}
+static void bad6301(M6301 *c) {
+    snprintf(err, sizeof err, "MCU reached non-recompiled address %04X in frame %ld", c->pc, frame);
+    c->halted = 1;
+}
+
+/* ---------------- ROM loading ---------------- */
+static const char *load(const char *dir, const char *name, uint8_t *dst, size_t n) {
+    static char msg[512];
+    char p[1024]; snprintf(p, sizeof p, "%s/%s", dir, name);
+    FILE *f = fopen(p, "rb");
+    if (!f) { snprintf(msg, sizeof msg, "Missing ROM file: %s", p); return msg; }
+    size_t got = fread(dst, 1, n, f); fclose(f);
+    if (got != n) { snprintf(msg, sizeof msg, "ROM file has the wrong size: %s (expected %u bytes)", p, (unsigned)n); return msg; }
+    return NULL;
+}
+#define LOAD(name, dst, n) do { const char *e_ = load(romdir, name, dst, n); if (e_) return e_; } while (0)
+
+const char *machine_init(const char *romdir) {
+    LOAD("rt3_1b.9c", rom1, 0x8000);
+    LOAD("rt3_3.12d", rom2, 0x8000); LOAD("rt3_2b.12c", rom2 + 0x8000, 0x8000);
+    LOAD("rt1_17.f1", banks1, 0x10000); LOAD("rt1_18.h1", banks1 + 0x10000, 0x10000);
+    LOAD("rt3_19.k1", banks1 + 0x20000, 0x10000); LOAD("rt3_20.m1", banks1 + 0x30000, 0x10000);
+    LOAD("cus60-60a1.mcu", mcu_int, 0x1000); LOAD("rt3_4.6b", mcu_ext, 0x8000);
+    LOAD("rt1_21.f3", voice_rom, 0x10000); LOAD("rt2_22.h3", voice_rom + 0x20000, 0x10000);
+    LOAD("rt1_7.7r", gfx_t0a, 0x10000); LOAD("rt1_8.7s", gfx_t0b, 0x8000);
+    LOAD("rt1_5.4r", gfx_t1a, 0x8000); LOAD("rt1_6.4s", gfx_t1b, 0x4000);
+    {
+        static const char *sn[8] = {"rt1_9.12h","rt1_10.12k","rt1_11.12l","rt1_12.12m","rt1_13.12p","rt1_14.12r","rt1_15.12t","rt1_16.12u"};
+        for (int k = 0; k < 8; k++) LOAD(sn[k], gfx_spr + k * 0x10000, 0x10000);
+    }
+    LOAD("rt1-1.3r", proms, 0x200); LOAD("rt1-2.3s", proms + 0x200, 0x200);
+    LOAD("rt1-3.4v", proms + 0x400, 0x800); LOAD("rt1-4.5v", proms + 0xC00, 0x800); LOAD("rt1-5.6u", proms + 0x1400, 0x20);
+    VideoRoms vr = { gfx_t0a, gfx_t0b, gfx_t1a, gfx_t1b, gfx_spr, proms, proms + 0x200, proms + 0x400, proms + 0xC00, proms + 0x1400 };
+    video_init(&vr);
+    sound_init(voice_rom, cus30);
+    cpu1.rd = rd1; cpu1.wr = wr1; cpu1.bad_pc = bad6809;
+    cpu2.rd = rd2; cpu2.wr = wr2; cpu2.bad_pc = bad6809;
+    mcu.rd = rdm; mcu.wr = wrm; mcu.bad_pc = bad6301; mcu.port_rd = mcu_port_rd;
+    machine_reset();
+    return NULL;
+}
+
+void machine_reset(void) {
+    memset(shared, 0, sizeof shared); memset(cus30, 0, sizeof cus30); memset(spriteram, 0, sizeof spriteram);
+    memset(vram0, 0, sizeof vram0); memset(vram1, 0, sizeof vram1); memset(mcu_ram, 0, sizeof mcu_ram);
+    memset(scroll0, 0, sizeof scroll0); memset(scroll1, 0, sizeof scroll1);
+    bank1 = bank2 = copy_sprites = 0; backcolor = tilebank = 0;
+    cpu1.cyc = cpu2.cyc = mcu.cyc = 0; frame = 0; frame_start = 0; err[0] = 0;
+    cpu1.irq_line = cpu2.irq_line = 0; mcu.irq1_line = 0;
+    cpu6809_reset(&cpu1); cpu6809_reset(&cpu2);
+    memset(mcu.iram, 0, sizeof mcu.iram); m6301_reset(&mcu);
+    sound_reset();
+    memset(&snap, 0, sizeof snap);
+}
+
+void machine_set_inputs(uint32_t b) {
+    /* active-low ports, bit layout from MAME's rthunder input definitions */
+    uint8_t i0 = 0xFF, i1 = 0xFF, i2 = 0xFF;
+    if (b & IN_P1_JUMP)  i0 &= ~0x02;
+    if (b & IN_P1_DOWN)  i0 &= ~0x04;
+    if (b & IN_P2_DOWN)  i0 &= ~0x08;
+    if (b & IN_P2_RIGHT) i0 &= ~0x10;
+    if (b & IN_COIN1)    i0 &= ~0x20;
+    if (b & IN_START1)   i0 &= ~0x40;
+    if (b & IN_SERVICE)  i0 &= ~0x80;
+    if (b & IN_P2_JUMP)  i1 &= ~0x02;
+    if (b & IN_P1_UP)    i1 &= ~0x04;
+    if (b & IN_P2_UP)    i1 &= ~0x08;
+    if (b & IN_SERVICE_COIN) i1 &= ~0x10;
+    if (b & IN_COIN2)    i1 &= ~0x20;
+    if (b & IN_START2)   i1 &= ~0x40;
+    if (b & IN_P1_SHOOT) i2 &= ~0x08;
+    if (b & IN_P1_LEFT)  i2 &= ~0x10;
+    if (b & IN_P1_RIGHT) i2 &= ~0x20;
+    if (b & IN_P2_SHOOT) i2 &= ~0x40;
+    if (b & IN_P2_LEFT)  i2 &= ~0x80;
+    in0 = i0; in1 = i1; in2 = i2;
+}
+void machine_set_dips(uint8_t a, uint8_t b) { dswa = a; dswb = b; }
+
+static void take_snapshot(void) {
+    memcpy(snap_vram0, vram0, sizeof vram0); memcpy(snap_vram1, vram1, sizeof vram1); memcpy(snap_spr, spriteram, sizeof spriteram);
+    snap.vram0 = snap_vram0; snap.vram1 = snap_vram1; snap.spriteram = snap_spr;
+    for (int l = 0; l < 2; l++) {
+        snap.xscroll0[l] = (uint16_t)(scroll0[l * 4] << 8 | scroll0[l * 4 + 1]); snap.yscroll0[l] = scroll0[l * 4 + 2];
+        snap.xscroll1[l] = (uint16_t)(scroll1[l * 4] << 8 | scroll1[l * 4 + 1]); snap.yscroll1[l] = scroll1[l * 4 + 2];
+    }
+    snap.backcolor = backcolor; snap.tilebank = tilebank;
+}
+
+void machine_run_frame(float *audio) {
+    if (err[0]) { if (audio) memset(audio, 0, sizeof(float) * AUDIO_SAMPLES_PER_FRAME); return; }
+    for (int t = 0; t < CYCLES_PER_FRAME; t += SLICE) {
+        if (t <= VBLANK_AT && t + SLICE > VBLANK_AT) {
+            cpu1.irq_line = 1; cpu2.irq_line = 1; mcu.irq1_line = 1;
+            take_snapshot();
+            if (copy_sprites) {   /* sprite chip buffers its list at vblank (MAME copy_sprites) */
+                for (int i = 0; i < 0x800; i += 16) for (int j = 10; j < 16; j++) spriteram[i + j] = spriteram[i + j - 6];
+                copy_sprites = 0;
+            }
+        }
+        int64_t target = frame_start + t + SLICE;
+        cpu1.budget = target; cpu1_run(&cpu1);
+        cpu2.budget = target; cpu2_run(&cpu2);
+        mcu.budget = target;  mcu_run(&mcu);
+    }
+    if (audio) sound_render_frame(audio, AUDIO_SAMPLES_PER_FRAME, CYCLES_PER_FRAME);
+    frame_start += CYCLES_PER_FRAME;
+    frame++;
+}
+
+void machine_render(uint32_t *rgb) {
+    if (!snap.vram0) { memset(rgb, 0, VIDEO_W * VIDEO_H * 4); return; }
+    video_render(&snap, rgb);
+}
+void machine_render_wide(uint32_t *rgb, int width) {
+    if (!snap.vram0) { memset(rgb, 0, (size_t)width * VIDEO_H * 4); return; }
+    video_render_wide(&snap, rgb, width);
+}
+const char *machine_error(void) { return err[0] ? err : NULL; }
+long machine_frame_count(void) { return frame; }
+
+/* debug: print layer priorities and the sprite list as the renderer sees it */
+void machine_debug_dump(void) {
+    const VideoState *v = &snap;
+    if (!v->spriteram) return;
+    for (int i = 0; i < 4; i++) {
+        int chip = i >> 1, l = i & 1;
+        int xs = chip ? v->xscroll1[l] : v->xscroll0[l];
+        printf("tilemap chip%d layer%d: xscroll=%04X pri=%d yscroll=%02X\n", chip, l, xs, (xs >> 9) & 7, chip ? v->yscroll1[l] : v->yscroll0[l]);
+    }
+    const uint8_t *sr = v->spriteram;
+    printf("sprite ctrl 7F0-7F7: "); for (int i = 0x7F0; i < 0x7F8; i++) printf("%02X ", sr[i]); printf("\n");
+    for (int s = 0; s < 0x7F0; s += 16) {
+        const uint8_t *p = sr + s;
+        if (p[15] == 0 && p[13] == 0 && p[11] == 0) continue;
+        printf("spr %3d: live[4-9]=%02X %02X %02X %02X %02X %02X  buffered[10-15]=%02X %02X %02X %02X %02X %02X  pri(buffered)=%d pri(live)=%d\n",
+               s / 16, p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15], p[14] >> 5, p[8] >> 5);
+    }
+}

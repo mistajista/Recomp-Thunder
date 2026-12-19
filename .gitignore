@@ -1,0 +1,16 @@
+# Nothing derived from Namco's ROMs belongs in this repository.
+roms/
+*.mcu
+*.bin
+listings/
+build/
+game/
+out/
+screenshots/
+input_log.txt
+*.ppm
+*.wav
+*.exe
+*.dll
+*.o
+__pycache__/
