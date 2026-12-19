@@ -20,7 +20,7 @@ built executables are derived from those ROMs and are deliberately excluded (see
 - True 16:9 widescreen (F5): the extra columns and sprites are drawn by re-running the game's own
   drawing code on a copy of the CPU, so game logic and timing are untouched. The title's control
   room is widened band by band, a level's end wall is moved out to the 16:9 edge with the gap
-  filled from the wall beside it, text screens are pillarboxed, and the player's shots reach the
+  filled from the wall beside it, text screens are pillarboxed, the status display is spread to the edges, and the player's shots reach the
   16:9 edges (the one widescreen-only gameplay change). 4:3 mode is frame-exact to the arcade.
 - Planned: mod hooks, DIP switch settings.
 

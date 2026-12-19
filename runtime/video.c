@@ -61,9 +61,10 @@ static inline int tile_pixel(const uint8_t *gfx, int third, int code, int x, int
 #define MAXW 512
 static uint8_t prio[VIDEO_H][MAXW];
 static int OW = VIDEO_W, MARGIN = 0;   /* output width, extra pixels on the left */
-static int16_t xsrc[MAXW];
+static int16_t xsrc[MAXW];             /* widescreen margins: screen column to sample */
 static int16_t xsrc_row[VIDEO_H][MAXW];   /* title room: per-row column map */
-static int use_rowmap;             /* widescreen margins: screen column to sample (mirrors past the map edge) */
+static int use_rowmap;
+static int pillar;                        /* 4:3 picture in the middle, status rows still spread */
 
 /* Columns before the start / after the end of a level map are filled by the game with tile FF03
    in every row. In the widescreen margins, mirror the nearest real columns into that void. */
@@ -139,7 +140,16 @@ static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer
         int ty = ((y + VIS_Y0) + ys - dy) & 0xFF;
         for (int x = 0; x < OW; x++) {
             int ox = x - MARGIN;                    /* x in original-screen coordinates */
+            if (hud && MARGIN >= 8 && !use_rowmap && (y < 24 || y >= 216)) {
+                /* widescreen status rows: player-1 items (x < 96) move out to the left edge and
+                   player-2 / timer items (x >= 216) to the right; high score and life bar stay */
+                int sh = MARGIN - 8;
+                if (ox + sh < 96) ox += sh;
+                else if (ox - sh >= 216) ox -= sh;
+                else if (ox < 96 || ox >= 216) continue;
+            }
             if (hud && (ox < 0 || ox >= VIDEO_W)) continue;
+            if (!hud && pillar && (ox < 0 || ox >= VIDEO_W)) continue;
             if (!hud) ox = use_rowmap ? xsrc_row[y][x] : xsrc[x];
             int tx = ((ox + VIS_X0) + xs - dx) & 0x1FF;
             int idx = (ty >> 3) * 64 + (tx >> 3);
@@ -179,12 +189,13 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
         const uint8_t *g = sprites + code * 512;
         for (int yy = 0; yy < sizey; yy++) {
             int py = sy + yy - VIS_Y0; if (py < 0 || py >= VIDEO_H) continue;
+            if (pillar && py >= 216) continue;   /* in-between screens: a stray sprite sits under the CREDIT text */
             int gy = ty + (flipy ? sizey - 1 - yy : yy);
             for (int xx = 0; xx < sizex; xx++) {
                 int px = (((sx + xx) & 0x1FF) - VIS_X0);
                 /* 9-bit sprite x wraps at 512: map into a window centred on the original screen */
                 if (px < -MARGIN - 64) px += 512; else if (px >= 512 - MARGIN - 64) px -= 512;
-                if (use_rowmap && (px < 0 || px >= VIDEO_W)) continue;   /* title room: characters as on the original screen */
+                if ((use_rowmap || pillar) && (px < 0 || px >= VIDEO_W)) continue;   /* title room: characters as on the original screen */
                 px += MARGIN; if (px < 0 || px >= OW) continue;
                 int gx = tx + (flipx ? sizex - 1 - xx : xx);
                 int off = ((gy >> 4) * 256) + ((gx >> 4) * 128) + (gy & 15) * 8 + ((gx & 15) >> 1);
@@ -243,14 +254,23 @@ void video_render_wide(const VideoState *v, uint32_t *out, int width) {
         use_rowmap = 0;
         return;
     }
-    if (width > VIDEO_W && v->pillarbox) {     /* non-level screens: original picture, centred, black sides */
-        static uint32_t tmp[VIDEO_W * VIDEO_H];
-        VideoState o = *v; o.pillarbox = 0;
-        video_render_wide(&o, tmp, VIDEO_W);
-        int w = width > MAXW ? MAXW : width, m = (w - VIDEO_W) / 2;
+    pillar = 0;
+    if (width > VIDEO_W && v->pillarbox) {     /* non-level screens: original picture in the middle, black sides */
+        OW = width > MAXW ? MAXW : width; MARGIN = (OW - VIDEO_W) / 2;
+        for (int x = 0; x < OW; x++) xsrc[x] = (int16_t)(x - MARGIN);
+        pillar = 1;
+        uint32_t bg = palette[prom_tilelut[(8 * v->backcolor + 7) & 0x7FF]];
         for (int y = 0; y < VIDEO_H; y++)
-            for (int x = 0; x < w; x++)
-                out[y * w + x] = (x >= m && x < m + VIDEO_W) ? tmp[y * VIDEO_W + (x - m)] : 0xFF000000u;
+            for (int x = 0; x < OW; x++) out[y * OW + x] = (x >= MARGIN && x < MARGIN + VIDEO_W) ? bg : 0xFF000000u;
+        memset(prio, 0, sizeof prio);
+        for (int layer = 0; layer < 8; layer++)
+            for (int i = 3; i >= 0; i--) {
+                int chip = i >> 1, l = i & 1;
+                int xs = chip ? v->xscroll1[l] : v->xscroll0[l];
+                if (((xs & 0x0E00) >> 9) == layer && (debug_layer_mask >> i & 1)) draw_tilemap(v, out, chip, l, layer);
+            }
+        if (debug_sprites) draw_sprites(v, out);
+        pillar = 0;
         return;
     }
     OW = width > MAXW ? MAXW : width; MARGIN = (OW - VIDEO_W) / 2;
