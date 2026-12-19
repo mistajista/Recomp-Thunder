@@ -396,7 +396,9 @@ static void take_snapshot(void) {
     snap.backcolor = backcolor; snap.tilebank = tilebank;
     /* main CPU game state (direct page 5600, byte 02): 3 = attract demo, 6 = gameplay (scrolling levels);
        other states are the title and static screens, shown 4:3 in the middle of a widescreen picture */
-    { uint8_t st = shared[0x1602]; snap.pillarbox = rt_widescreen && st != 3 && st != 6; }
+    { uint8_t st = shared[0x1602]; snap.pillarbox = rt_widescreen && st != 3 && st != 6 && !getenv("NOPILLAR");
+      snap.titleroom = rt_widescreen && st == 2; }   /* intro: control room with the logo */
+    if (getenv("SCROLLLOG")) fprintf(stderr, "S %ld st=%d x0=%03X,%03X x1=%03X,%03X y0=%02X,%02X tb=%d\n", frame, shared[0x1602], snap.xscroll0[0], snap.xscroll0[1], snap.xscroll1[0], snap.xscroll1[1], snap.yscroll0[0], snap.yscroll0[1], tilebank);
 }
 
 void machine_run_frame(float *audio) {
@@ -462,6 +464,8 @@ uint32_t machine_ram_hash(void) {
 }
 
 void machine_dump_vram(const char *path) { FILE *f = fopen(path, "wb"); if (!f) return; fwrite(vram0, 1, sizeof vram0, f); fwrite(vram1, 1, sizeof vram1, f); fclose(f); }
+void machine_poke(int off, uint8_t v) { if (off >= 0 && off < 0x1800) shared[off] = v; }   /* debug */
+
 void machine_dump_ram(const char *path) {
     FILE *f = fopen(path, "wb"); if (!f) return;
     fwrite(shared, 1, sizeof shared, f); fwrite(cus30, 1, sizeof cus30, f); fwrite(mcu_ram, 1, sizeof mcu_ram, f);

@@ -61,7 +61,9 @@ static inline int tile_pixel(const uint8_t *gfx, int third, int code, int x, int
 #define MAXW 512
 static uint8_t prio[VIDEO_H][MAXW];
 static int OW = VIDEO_W, MARGIN = 0;   /* output width, extra pixels on the left */
-static int16_t xsrc[MAXW];             /* widescreen margins: screen column to sample (mirrors past the map edge) */
+static int16_t xsrc[MAXW];
+static int16_t xsrc_row[VIDEO_H][MAXW];   /* title room: per-row column map */
+static int use_rowmap;             /* widescreen margins: screen column to sample (mirrors past the map edge) */
 
 /* Columns before the start / after the end of a level map are filled by the game with tile FF03
    in every row. In the widescreen margins, mirror the nearest real columns into that void. */
@@ -79,13 +81,47 @@ static void build_margin_map(const VideoState *v) {
     /* only when the original screen itself shows real level */
     int real = 0; for (int ox = 0; ox < VIDEO_W; ox += 8) if (!ISVOID(ox)) { real = 1; break; }
     if (!real) return;
+    /* Left end of a level (no map beyond it): the level's end wall (first 5 tile columns, incl.
+       the shadow it casts) is moved left to the edge of the wide picture, and the gap between
+       it and the rest of the level is filled by repeating the two plain tile columns that
+       follow (no posts, cracks or shadows to duplicate), joining the real level seamlessly. */
+    /* The edge is remembered in unwrapped scroll coordinates, because once the player walks
+       right the game reuses the empty tile columns beyond it for scenery further right. */
+    static int have_prev, prev_xs, cam, edge_valid, edge;
+    int xs9 = xs & 0x1FF;
+    if (have_prev) {
+        int d = ((xs9 - prev_xs + 256) & 0x1FF) - 256;
+        if (d > 64 || d < -64) edge_valid = 0;                           /* jump: new area / restart */
+        cam += d;
+    }
+    have_prev = 1; prev_xs = xs9;
+    if (ISVOID(-MARGIN)) {
+        int b = -MARGIN; while (b < VIDEO_W && ISVOID(b)) b++;          /* first real pixel */
+        if (b < VIDEO_W) { edge = cam + b; edge_valid = 1; }
+    }
+    if (edge_valid) {
+        int b = edge - cam;                                              /* edge in screen pixels */
+        if (b < -MARGIN - 64) { if (b < -2000) edge_valid = 0; }
+        else {
+            const int wall = 40, gap = MARGIN;                           /* gap: 48 px at 16:9 */
+            for (int x = 0; x < OW; x++) {
+                int u = (x - MARGIN) - b;
+                if (u < -gap) continue;                                  /* beyond: stays void */
+                else if (u < wall - gap) xsrc[x] = (int16_t)(b + u + gap);
+                else if (u < wall) {
+                    int i = u - (wall - gap);
+                    if ((i >> 3) == 4 && (i & 7) < 6) xsrc[x] = (int16_t)(b + 64 + (i & 7));   /* one post (left of tile 8) mid-gap */
+                    else xsrc[x] = (int16_t)(b + wall + (i & 15));
+                }
+            }
+        }
+    }
+    /* right end: mirror image of the level next to it */
     for (int x = 0; x < OW; x++) {
         int ox = x - MARGIN;
-        if (ox >= 0 && ox < VIDEO_W) continue;
+        if (ox < VIDEO_W) continue;
         if (!ISVOID(ox)) continue;
-        int b;   /* boundary: first real pixel walking back towards the original screen */
-        if (ox < 0) { b = ox; while (b < VIDEO_W && ISVOID(b)) b++; xsrc[x] = (int16_t)(2 * b - 1 - ox); }
-        else        { b = ox; while (b > 0 && ISVOID(b)) b--; xsrc[x] = (int16_t)(2 * b + 1 - ox); }
+        int b = ox; while (b > 0 && ISVOID(b)) b--; xsrc[x] = (int16_t)(2 * b + 1 - ox);
     }
     #undef ISVOID
 }
@@ -104,7 +140,7 @@ static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer
         for (int x = 0; x < OW; x++) {
             int ox = x - MARGIN;                    /* x in original-screen coordinates */
             if (hud && (ox < 0 || ox >= VIDEO_W)) continue;
-            if (!hud) ox = xsrc[x];
+            if (!hud) ox = use_rowmap ? xsrc_row[y][x] : xsrc[x];
             int tx = ((ox + VIS_X0) + xs - dx) & 0x1FF;
             int idx = (ty >> 3) * 64 + (tx >> 3);
             int base = (layer << 12) + 2 * idx;
@@ -148,6 +184,7 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
                 int px = (((sx + xx) & 0x1FF) - VIS_X0);
                 /* 9-bit sprite x wraps at 512: map into a window centred on the original screen */
                 if (px < -MARGIN - 64) px += 512; else if (px >= 512 - MARGIN - 64) px -= 512;
+                if (use_rowmap && (px < 0 || px >= VIDEO_W)) continue;   /* title room: characters as on the original screen */
                 px += MARGIN; if (px < 0 || px >= OW) continue;
                 int gx = tx + (flipx ? sizex - 1 - xx : xx);
                 int off = ((gy >> 4) * 256) + ((gx >> 4) * 128) + (gy & 15) * 8 + ((gx & 15) >> 1);
@@ -165,7 +202,47 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
 
 int debug_layer_mask = 0xF;   /* bit i = draw layer i (chip i>>1, layer i&1) */
 int debug_sprites = 1;
+/* Title screen control room, widened to 16:9 by stretching it in horizontal bands: the window,
+   ceiling lights and console row each get 48 px more on both sides by repeating a plain stretch
+   of themselves; the side walls move out to the edges. Positions are original-screen pixels. */
+static const struct { int y0, y1, l, ls0, ls1, r, rs0, rs1; } room_bands[] = {
+    {  0,  30,  56,  40,  72, 232, 216, 248 },   /* ceiling lights */
+    { 30, 128,  56,  40,  72, 232, 216, 248 },   /* window */
+    {128, 224, 104,  96, 128, 216, 224, 256 },   /* consoles and floor */
+};
+static void build_room_map(void) {
+    for (unsigned b = 0; b < sizeof room_bands / sizeof room_bands[0]; b++)
+        for (int y = room_bands[b].y0; y < room_bands[b].y1 && y < VIDEO_H; y++)
+            for (int x = 0; x < OW; x++) {
+                int L = room_bands[b].l, R = room_bands[b].r, src;
+                if (x < L) src = x;
+                else if (x < L + 48) src = room_bands[b].ls0 + (x - L) % (room_bands[b].ls1 - room_bands[b].ls0);
+                else if (x < R + 48) src = x - 48;
+                else if (x < R + 96) src = room_bands[b].rs0 + (x - R - 48) % (room_bands[b].rs1 - room_bands[b].rs0);
+                else src = x - 96;
+                xsrc_row[y][x] = (int16_t)src;
+            }
+}
+
 void video_render_wide(const VideoState *v, uint32_t *out, int width) {
+    use_rowmap = 0;
+    if (width == VIDEO_W + 96 && v->titleroom) {
+        VideoState o = *v; o.titleroom = 0; o.pillarbox = 0;
+        OW = width; MARGIN = 48;
+        build_room_map(); use_rowmap = 1;
+        uint32_t bg = palette[prom_tilelut[(8 * o.backcolor + 7) & 0x7FF]];
+        for (int i = 0; i < OW * VIDEO_H; i++) out[i] = bg;
+        memset(prio, 0, sizeof prio);
+        for (int layer = 0; layer < 8; layer++)
+            for (int i = 3; i >= 0; i--) {
+                int chip = i >> 1, l = i & 1;
+                int xs = chip ? o.xscroll1[l] : o.xscroll0[l];
+                if (((xs & 0x0E00) >> 9) == layer && (debug_layer_mask >> i & 1)) draw_tilemap(&o, out, chip, l, layer);
+            }
+        if (debug_sprites) draw_sprites(&o, out);
+        use_rowmap = 0;
+        return;
+    }
     if (width > VIDEO_W && v->pillarbox) {     /* non-level screens: original picture, centred, black sides */
         static uint32_t tmp[VIDEO_W * VIDEO_H];
         VideoState o = *v; o.pillarbox = 0;

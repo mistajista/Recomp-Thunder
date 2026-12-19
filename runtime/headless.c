@@ -50,7 +50,12 @@ int main(int argc, char **argv) {
     static float buf[AUDIO_SAMPLES_PER_FRAME]; static uint32_t rgb[512 * VIDEO_H];
     uint32_t total = 0; float peak = 0;
     clock_t t0 = clock();
+    void machine_poke(int off, uint8_t v);
     for (long f = 0; f < frames; f++) {
+        if (getenv("POKE")) {   /* debug: POKE=off=val@frame[,off=val@frame...] (shared RAM offsets, hex) */
+            const char *q = getenv("POKE"); unsigned o, v; long pf; int n;
+            while (sscanf(q, "%x=%x@%ld%n", &o, &v, &pf, &n) == 3) { if (pf == f) machine_poke((int)o, (uint8_t)v); q += n; if (*q == ',') q++; else break; }
+        }
         while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
         machine_run_frame(buf);
         if (getenv("RAMRANGE")) { long a0, a1; if (sscanf(getenv("RAMRANGE"), "%ld-%ld", &a0, &a1) == 2 && f >= a0 && f <= a1) { char n[64]; snprintf(n, sizeof n, "ram_%05ld.bin", f); machine_dump_ram(n); } }
