@@ -344,3 +344,43 @@ void video_render_wide(const VideoState *v, uint32_t *out, int width) {
     if (debug_sprites) draw_sprites(v, out);
 }
 void video_render(const VideoState *v, uint32_t *out) { video_render_wide(v, out, VIDEO_W); }
+
+/* ---- overlay text in the game's own font (chip 1 text tiles) ----
+   codes: 0-9 = 0x00-0x09, A-Z = 0x0A-0x23, space = 0xFF; punctuation looked up in font_punct */
+static int font_code(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+    if (ch >= 'A' && ch <= 'Z') return 0x0A + (ch - 'A');
+    switch (ch) {
+    case '?': return 0x24; case '!': return 0x25; case '.': return 0x26; case ',': return 0x27;
+    case ':': return 0x28; case ';': return 0x29; case '&': return 0x2A; case '\'': return 0x2B;
+    case '"': return 0x2C; case '[': return 0x2E; case ']': return 0x2F; case '+': return 0x32;
+    case '-': return 0x33; case '=': return 0x36; case '/': return 0x37;
+    case ' ': return -1;
+    default: return (unsigned char)ch >= 0x80 ? (unsigned char)ch - 0x80 : -1;   /* 0x80+code = raw font tile */
+    }
+}
+int video_font_tile(int code, int x, int y) {      /* pen 0-7 of font tile `code` (7 = transparent) */
+    int bank = (prom_addr[16] & 0xE0) >> 5;
+    return tile_pixel(tiles1, 0x4000, (code & 0xFF) | (bank << 8), x, y);
+}
+uint32_t video_font_color(int pen) { return palette[prom_tilelut[(0xFC * 8 + pen) & 0x7FF]]; }
+void video_draw_text(uint32_t *out, int w, int h, int x, int y, const char *str, uint32_t tint) {
+    for (; *str; str++, x += 8) {
+        int code = font_code(*str);
+        if (code < 0) continue;
+        for (int ty = 0; ty < 8; ty++)
+            for (int tx = 0; tx < 8; tx++) {
+                int px = x + tx, py = y + ty;
+                if (px < 0 || py < 0 || px >= w || py >= h) continue;
+                int pen = video_font_tile(code, tx, ty);
+                if (pen == 7) continue;
+                uint32_t c = video_font_color(pen);
+                if (tint) {   /* tint: scale the font's brightness onto the chosen colour */
+                    int l = ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3;
+                    c = 0xFF000000u | (uint32_t)(((tint >> 16 & 255) * l / 255) << 16 | ((tint >> 8 & 255) * l / 255) << 8 | ((tint & 255) * l / 255));
+                }
+                out[py * w + px] = c;
+            }
+    }
+}

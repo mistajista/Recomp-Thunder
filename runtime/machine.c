@@ -71,7 +71,8 @@ static VideoState snap;
 FILE *vram_log;
 FILE *cmd_log;
 FILE *vread_log;
-int watch_lo = -1, watch_hi = -1;   /* debug: log writes to shared RAM offsets [lo,hi] */   /* debug: log CPU reads of video memory */
+int watch_lo = -1, watch_hi = -1;
+FILE *snd_log;   /* debug: every sound-chip write (frame, cycle, chip, reg, value) */   /* debug: log writes to shared RAM offsets [lo,hi] */   /* debug: log CPU reads of video memory */
 static int log_cpu;
 static void log_vram(int chip, uint16_t off) {
     if (!vram_log) return;
@@ -99,7 +100,8 @@ static void wr1(M6809 *c, uint16_t a, uint8_t v) {
     if (a < 0x4000) { dvram1[a - 0x2000] = v; if (!ws_active) { vram1[a - 0x2000] = v; log_cpu = 1; log_vram(1, a - 0x2000); } return; }
     if (a < 0x4400) {
         cus30[a - 0x4000] = v;
-        if (a >= 0x4100 && a < 0x4140) sound_cus30_write(cyc_in_frame(c->cyc), a - 0x4100, v);
+        if (snd_log && (a < 0x4100 || a >= 0x4140) && !ws_active) fprintf(snd_log, "M %ld %d %d %d %04X\n", frame, cyc_in_frame(c->cyc), a - 0x4000, v, c->ipc);
+        if (a >= 0x4100 && a < 0x4140) { sound_cus30_write(cyc_in_frame(c->cyc), a - 0x4100, v); if (snd_log) fprintf(snd_log, "C %ld %d %d %d\n", frame, cyc_in_frame(c->cyc), a - 0x4100, v); }
         return;
     }
     if (a - 0x4000 >= watch_lo && a - 0x4000 <= watch_hi) fprintf(stderr, "W %ld cpu1 %04X=%02X pc %04X\n", frame, a - 0x4000, v, cpu1.ipc);
@@ -107,7 +109,7 @@ static void wr1(M6809 *c, uint16_t a, uint8_t v) {
     if (a < 0x6000) { spriteram[a - 0x5800] = v; dspriteram[a - 0x5800] = v; if (a == 0x5FF2) copy_sprites = 1; return; }
     if (a < 0x8000) {
         int sel = (a & 0x1E00) >> 9;
-        if (sel < 4) sound_voice_write(cyc_in_frame(c->cyc), sel, v);
+        if (sel < 4) { sound_voice_write(cyc_in_frame(c->cyc), sel, v); if (snd_log) fprintf(snd_log, "V %ld %d %d %d\n", frame, cyc_in_frame(c->cyc), sel, v); }
         else if (sel == 4) bank1 = v & 0x1F;
         return;
     }
@@ -168,12 +170,12 @@ static uint8_t rdm(M6301 *c, uint16_t a) {
 static void wrm(M6301 *c, uint16_t a, uint8_t v) {
     if (a >= 0x1000 && a < 0x1400) {
         cus30[a - 0x1000] = v;
-        if (a >= 0x1100 && a < 0x1140) sound_cus30_write(cyc_in_frame(c->cyc), a - 0x1100, v);
+        if (a >= 0x1100 && a < 0x1140) { sound_cus30_write(cyc_in_frame(c->cyc), a - 0x1100, v); if (snd_log) fprintf(snd_log, "C %ld %d %d %d\n", frame, cyc_in_frame(c->cyc), a - 0x1100, v); }
         return;
     }
     if (a >= 0x1400 && a < 0x2000) { mcu_ram[a - 0x1400] = v; return; }
-    if (a == 0x2000) { sound_ym_write(cyc_in_frame(c->cyc), 0, v); return; }
-    if (a == 0x2001) { sound_ym_write(cyc_in_frame(c->cyc), 1, v); return; }
+    if (a == 0x2000) { sound_ym_write(cyc_in_frame(c->cyc), 0, v); if (snd_log) fprintf(snd_log, "A %ld %d %d\n", frame, cyc_in_frame(c->cyc), v); return; }
+    if (a == 0x2001) { sound_ym_write(cyc_in_frame(c->cyc), 1, v); if (snd_log) fprintf(snd_log, "D %ld %d %d\n", frame, cyc_in_frame(c->cyc), v); return; }
 }
 /* port 1 = IN2 for the pins set as inputs; port 2 inputs read high (MAME: "leds won't work otherwise") */
 static uint8_t mcu_port_rd(M6301 *c, int port) {
@@ -466,7 +468,7 @@ uint32_t machine_ram_hash(void) {
 }
 
 void machine_dump_vram(const char *path) { FILE *f = fopen(path, "wb"); if (!f) return; fwrite(vram0, 1, sizeof vram0, f); fwrite(vram1, 1, sizeof vram1, f); fclose(f); }
-void machine_poke(int off, uint8_t v) { if (off >= 0 && off < 0x1800) shared[off] = v; }   /* debug */
+void machine_poke(int off, uint8_t v) { if (off >= 0 && off < 0x1800) shared[off] = v; else if (off >= 0x10000 && off < 0x10400) cus30[off - 0x10000] = v; }   /* debug: shared RAM, or 1xxxx = sound chip RAM */
 
 void machine_dump_ram(const char *path) {
     FILE *f = fopen(path, "wb"); if (!f) return;

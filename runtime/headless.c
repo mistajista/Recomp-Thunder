@@ -8,6 +8,7 @@
 #include "machine.h"
 extern FILE *vram_log, *cmd_log, *vread_log;
 extern int watch_lo, watch_hi;
+extern FILE *snd_log;
 void machine_dump_vram(const char *path);
 uint32_t machine_ram_hash(void);
 void machine_dump_ram(const char *path);
@@ -26,6 +27,7 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s <rom dir> <frames> [dump_every] [input_script]\n", argv[0]); return 1; }
     if (getenv("LAYERS")) debug_layer_mask = (int)strtol(getenv("LAYERS"), 0, 16);
     if (getenv("NOSPR")) debug_sprites = 0;
+    if (getenv("SNDLOG")) snd_log = fopen(getenv("SNDLOG"), "w");
     if (getenv("WATCH")) sscanf(getenv("WATCH"), "%x-%x", &watch_lo, &watch_hi);
     if (getenv("VREADLOG")) vread_log = fopen(getenv("VREADLOG"), "w");
     if (getenv("CMDLOG")) cmd_log = fopen(getenv("CMDLOG"), "w");
@@ -36,12 +38,16 @@ int main(int argc, char **argv) {
     if (getenv("DSWA")) machine_set_dips((uint8_t)strtol(getenv("DSWA"), 0, 16), getenv("DSWB") ? (uint8_t)strtol(getenv("DSWB"), 0, 16) : 0xFF);
     long frames = atol(argv[2]), every = argc > 3 ? atol(argv[3]) : 0;
     long script_frame[4096]; uint32_t script_bits[4096]; int nscript = 0, si = 0;
+    long dip_frame[64]; uint8_t dip_a[64], dip_b[64]; int ndip = 0, di = 0;
     if (argc > 4) {
         FILE *s = fopen(argv[4], "r");
         char line[128];
         while (s && nscript < 4096 && fgets(line, sizeof line, s)) {
             int w;
             if (sscanf(line, "W %d", &w) == 1) { machine_set_widescreen(w); machine_reset(); continue; }   /* recorded widescreen state */
+            { long df; unsigned da, db;
+              if (sscanf(line, "D %ld %x %x", &df, &da, &db) == 3) { if (ndip < 64) { dip_frame[ndip] = df; dip_a[ndip] = (uint8_t)da; dip_b[ndip++] = (uint8_t)db; } continue; }
+              if (sscanf(line, "D %x %x", &da, &db) == 2) { machine_set_dips((uint8_t)da, (uint8_t)db); continue; } }   /* recorded DIP switches */
             if (sscanf(line, "%ld %x", &script_frame[nscript], &script_bits[nscript]) == 2) nscript++;
         }
         if (s) fclose(s);
@@ -57,6 +63,7 @@ int main(int argc, char **argv) {
             while (sscanf(q, "%x=%x@%ld%n", &o, &v, &pf, &n) == 3) { if (pf == f) machine_poke((int)o, (uint8_t)v); q += n; if (*q == ',') q++; else break; }
         }
         while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
+        while (di < ndip && dip_frame[di] <= f) { machine_set_dips(dip_a[di], dip_b[di]); di++; }
         machine_run_frame(buf);
         if (getenv("RAMRANGE")) { long a0, a1; if (sscanf(getenv("RAMRANGE"), "%ld-%ld", &a0, &a1) == 2 && f >= a0 && f <= a1) { char n[64]; snprintf(n, sizeof n, "ram_%05ld.bin", f); machine_dump_ram(n); } }
         if (getenv("RAMDUMP") && f == atol(getenv("RAMDUMP"))) { machine_dump_ram("ram.bin"); machine_dump_vram("vram.bin"); }

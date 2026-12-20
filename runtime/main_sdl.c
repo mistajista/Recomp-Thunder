@@ -1,15 +1,15 @@
 /* main_sdl.c - Rolling Thunder native port: SDL3 window, input, audio.
  *
- * Controls (keyboard)                       Gamepad
+ * Default controls (all changeable in the in-game menu: Esc or F1, or Start + Select on a gamepad)
  *   Arrows        move / aim up / crouch      D-pad or left stick
  *   Z or Left Ctrl   shoot                    X / Square (west) or B / Circle (east)
  *   X or Left Alt    jump                     A / Cross (south)
- *   5             insert coin                 Back / Select
+ *   5             insert coin                 Select / Back
  *   1             1-player start              Start
- *   2             2-player start
+ *   6 / 2         player 2 coin / start       (a second gamepad controls player 2)
  *   P             pause            F3  reset            F11 or Alt+Enter  fullscreen
- *   F4            toggle arcade aspect / square pixels        Esc  quit
- *   F5            widescreen 16:9 on/off (restarts the game; remembered in settings.ini)
+ *   F4            arcade pixel shape / square pixels
+ *   F5            widescreen 16:9 on/off (restarts the game)
  *   F12           save a screenshot (screenshots folder next to the program)
  */
 #include <SDL3/SDL.h>
@@ -17,6 +17,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "machine.h"
+#include "menu.h"
+#include "video.h"
 
 #define TITLE "Rolling Thunder"
 #define WIDE_W 384      /* 16:9 with the arcade monitor's pixel shape: 384 x 224 */
@@ -27,27 +29,13 @@ static SDL_Gamepad *pads[2];
    (headless <roms> <frames> <dump_every> input_log.txt). Restarted on reset. */
 static FILE *input_log;
 static uint32_t last_logged = 0xFFFFFFFF;
-static int widescreen = 1;
-static void settings_path(char *out, size_t n) { SDL_snprintf(out, n, "%ssettings.ini", SDL_GetBasePath() ? SDL_GetBasePath() : ""); }
-static void settings_load(void) {
-    char p[1100]; settings_path(p, sizeof p);
-    FILE *f = fopen(p, "r"); if (!f) return;
-    char line[256];
-    while (fgets(line, sizeof line, f)) { int v; if (sscanf(line, "widescreen=%d", &v) == 1) widescreen = v ? 1 : 0; }
-    fclose(f);
-}
-static void settings_save(void) {
-    char p[1100]; settings_path(p, sizeof p);
-    FILE *f = fopen(p, "w"); if (!f) return;
-    fprintf(f, "# Rolling Thunder settings\nwidescreen=%d\n", widescreen);
-    fclose(f);
-}
+#define widescreen settings.widescreen
 static void input_log_open(void) {
     char path[1100];
     SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
     if (input_log) fclose(input_log);
     input_log = fopen(path, "w");
-    if (input_log) fprintf(input_log, "W %d\n", widescreen);   /* replays need the same mode */
+    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\n", widescreen, settings.dswa, settings.dswb);   /* replays need the same mode and DIP switches */
     last_logged = 0xFFFFFFFF;
 }
 static void run_frame_logged(uint32_t bits, float *audio) {
@@ -67,40 +55,90 @@ static void close_pad(SDL_JoystickID id) {
         if (pads[i] && SDL_GetGamepadID(pads[i]) == id) { SDL_CloseGamepad(pads[i]); pads[i] = NULL; }
 }
 
+/* gamepad button state, including the triggers as buttons */
+static bool pad_down(SDL_Gamepad *p, int b) {
+    if (b == PAD_NONE) return false;
+    if (b == PAD_LT) return SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000;
+    if (b == PAD_RT) return SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
+    return SDL_GetGamepadButton(p, (SDL_GamepadButton)b);
+}
+static bool pad_action(SDL_Gamepad *p, int a) { return pad_down(p, settings.pad[a][0]) || pad_down(p, settings.pad[a][1]); }
+
+/* Start + Select together opens the menu. Those two buttons reach the game 0.1 s late, so that
+   pressing both does not also insert a coin or start a game; a quick tap is still delivered. */
+typedef struct { Uint64 since[2]; bool sent[2]; Uint64 pulse[2]; bool chord; } Chord;
+static Chord chords[2];
+#define CHORD_NS 100000000ull
+static bool chord_menu;              /* set when the chord is pressed */
+static void chord_update(int i, SDL_Gamepad *p, bool *coin, bool *start) {
+    Chord *c = &chords[i]; Uint64 now = SDL_GetTicksNS();
+    bool held[2] = { pad_action(p, A_COIN), pad_action(p, A_START) };
+    if (c->chord) { if (!held[0] && !held[1]) c->chord = false; *coin = *start = false; return; }
+    if (held[0] && held[1]) { c->chord = true; chord_menu = true; c->since[0] = c->since[1] = 0; *coin = *start = false; return; }
+    bool out[2];
+    for (int k = 0; k < 2; k++) {
+        if (held[k]) {
+            if (!c->since[k]) { c->since[k] = now; c->sent[k] = false; }
+            if (now - c->since[k] >= CHORD_NS) c->sent[k] = true;
+            out[k] = c->sent[k];
+        } else {
+            if (c->since[k] && !c->sent[k]) c->pulse[k] = now + 80000000ull;   /* short tap: deliver it now */
+            c->since[k] = 0;
+            out[k] = now < c->pulse[k];
+        }
+    }
+    *coin = out[0]; *start = out[1];
+}
+
 static uint32_t pad_bits(SDL_Gamepad *p, int player) {
     if (!p) return 0;
     uint32_t b = 0; int s = player ? 6 : 0;
     const int dz = 12000;
     int ax = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), ay = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_LEFT) || ax < -dz)  b |= IN_P1_LEFT << s;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || ax > dz)  b |= IN_P1_RIGHT << s;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_UP) || ay < -dz)    b |= IN_P1_UP << s;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ay > dz)   b |= IN_P1_DOWN << s;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_WEST) || SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_EAST)) b |= IN_P1_SHOOT << s;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_SOUTH)) b |= IN_P1_JUMP << s;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_BACK))  b |= player ? IN_COIN2 : IN_COIN1;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_START)) b |= player ? IN_START2 : IN_START1;
+    if (pad_action(p, A_LEFT) || ax < -dz)  b |= IN_P1_LEFT << s;
+    if (pad_action(p, A_RIGHT) || ax > dz)  b |= IN_P1_RIGHT << s;
+    if (pad_action(p, A_UP) || ay < -dz)    b |= IN_P1_UP << s;
+    if (pad_action(p, A_DOWN) || ay > dz)   b |= IN_P1_DOWN << s;
+    if (pad_action(p, A_SHOOT)) b |= IN_P1_SHOOT << s;
+    if (pad_action(p, A_JUMP))  b |= IN_P1_JUMP << s;
+    bool coin, start; chord_update(player, p, &coin, &start);
+    if (coin)  b |= player ? IN_COIN2 : IN_COIN1;
+    if (start) b |= player ? IN_START2 : IN_START1;
     return b;
 }
 
+static bool key_action(const bool *k, int a) {
+    return (settings.key[a][0] && k[settings.key[a][0]]) || (settings.key[a][1] && k[settings.key[a][1]]);
+}
 static uint32_t read_inputs(void) {
     const bool *k = SDL_GetKeyboardState(NULL);
     uint32_t b = 0;
-    if (k[SDL_SCANCODE_LEFT])  b |= IN_P1_LEFT;
-    if (k[SDL_SCANCODE_RIGHT]) b |= IN_P1_RIGHT;
-    if (k[SDL_SCANCODE_UP])    b |= IN_P1_UP;
-    if (k[SDL_SCANCODE_DOWN])  b |= IN_P1_DOWN;
-    if (k[SDL_SCANCODE_Z] || k[SDL_SCANCODE_LCTRL]) b |= IN_P1_SHOOT;
-    if (k[SDL_SCANCODE_X] || k[SDL_SCANCODE_LALT])  b |= IN_P1_JUMP;
-    if (k[SDL_SCANCODE_5]) b |= IN_COIN1;
+    if (key_action(k, A_LEFT))  b |= IN_P1_LEFT;
+    if (key_action(k, A_RIGHT)) b |= IN_P1_RIGHT;
+    if (key_action(k, A_UP))    b |= IN_P1_UP;
+    if (key_action(k, A_DOWN))  b |= IN_P1_DOWN;
+    if (key_action(k, A_SHOOT)) b |= IN_P1_SHOOT;
+    if (key_action(k, A_JUMP))  b |= IN_P1_JUMP;
+    if (key_action(k, A_COIN))  b |= IN_COIN1;
+    if (key_action(k, A_START)) b |= IN_START1;
     if (k[SDL_SCANCODE_6]) b |= IN_COIN2;
-    if (k[SDL_SCANCODE_1]) b |= IN_START1;
     if (k[SDL_SCANCODE_2]) b |= IN_START2;
     b |= pad_bits(pads[0], 0) | pad_bits(pads[1], 1);
     /* a 4-way joystick can't press opposite directions */
     if ((b & IN_P1_LEFT) && (b & IN_P1_RIGHT)) b &= ~(IN_P1_LEFT | IN_P1_RIGHT);
     if ((b & IN_P1_UP) && (b & IN_P1_DOWN)) b &= ~(IN_P1_UP | IN_P1_DOWN);
     return b;
+}
+
+/* menu navigation from a gamepad: D-pad or stick with auto-repeat, A = OK, B = back, Y = clear */
+static int pad_nav_dir(SDL_Gamepad *p) {
+    const int dz = 20000;
+    int ax = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), ay = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
+    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_UP) || ay < -dz) return NAV_UP;
+    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ay > dz) return NAV_DOWN;
+    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_LEFT) || ax < -dz) return NAV_LEFT;
+    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || ax > dz) return NAV_RIGHT;
+    return -1;
 }
 
 int main(int argc, char **argv) {
@@ -134,14 +172,18 @@ int main(int argc, char **argv) {
     SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (audio) SDL_ResumeAudioStreamDevice(audio);
 
+    machine_set_dips(settings.dswa, settings.dswb);
     machine_set_widescreen(widescreen); machine_reset();
+    if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
     input_log_open();
     static uint32_t fb[WIDE_W * VIDEO_H];
     static float abuf[AUDIO_SAMPLES_PER_FRAME];
     const int target_queued = AUDIO_SAMPLES_PER_FRAME * 3 * (int)sizeof(float);   /* ~50 ms of audio */
     const Uint64 frame_ns = (Uint64)(1e9 / MACHINE_FPS);
     Uint64 next_frame = SDL_GetTicksNS();
-    bool running = true, paused = false, square_pixels = false, error_shown = false;
+    bool running = true, paused = false, error_shown = false;
+    int nav_last[2] = {-1, -1}; Uint64 nav_next[2] = {0, 0};
+    int pending_menu = 0;
     bool vsync_ok = SDL_SetRenderVSync(ren, 1);
     double present_ema_ns = 0;      /* measured time between presents (slowly averaged) */
     bool locked = false;            /* one game frame every k refreshes (with hysteresis) */
@@ -166,18 +208,34 @@ int main(int argc, char **argv) {
             case SDL_EVENT_GAMEPAD_ADDED: open_pad(ev.gdevice.which); break;
             case SDL_EVENT_GAMEPAD_REMOVED: close_pad(ev.gdevice.which); break;
             case SDL_EVENT_KEY_DOWN:
-                if (ev.key.repeat) break;
-                if (ev.key.scancode == SDL_SCANCODE_ESCAPE) running = false;
-                else if (ev.key.scancode == SDL_SCANCODE_P) paused = !paused;
-                else if (ev.key.scancode == SDL_SCANCODE_F3) { machine_reset(); input_log_open(); if (audio) SDL_ClearAudioStream(audio); }
-                else if (ev.key.scancode == SDL_SCANCODE_F4) square_pixels = !square_pixels;
-                else if (ev.key.scancode == SDL_SCANCODE_F5) {
-                    widescreen = !widescreen; settings_save();
-                    machine_set_widescreen(widescreen); machine_reset(); input_log_open();
-                    if (audio) SDL_ClearAudioStream(audio);
+                if (menu_is_open()) {
+                    int r = 0;
+                    if (menu_capturing() == 1) { if (!ev.key.repeat) r = menu_capture_key(ev.key.scancode); }
+                    else switch (ev.key.scancode) {
+                        case SDL_SCANCODE_UP: r = menu_nav(NAV_UP); break;
+                        case SDL_SCANCODE_DOWN: r = menu_nav(NAV_DOWN); break;
+                        case SDL_SCANCODE_LEFT: r = menu_nav(NAV_LEFT); break;
+                        case SDL_SCANCODE_RIGHT: r = menu_nav(NAV_RIGHT); break;
+                        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: case SDL_SCANCODE_Z:
+                            if (!ev.key.repeat) r = menu_nav(NAV_OK);
+                            break;
+                        case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_F1: case SDL_SCANCODE_X:
+                            if (!ev.key.repeat) r = menu_nav(NAV_BACK);
+                            break;
+                        case SDL_SCANCODE_DELETE: case SDL_SCANCODE_BACKSPACE: if (!ev.key.repeat) r = menu_nav(NAV_CLEAR); break;
+                        default: break;
+                    }
+                    pending_menu |= r;
+                    break;
                 }
+                if (ev.key.repeat) break;
+                if (ev.key.scancode == SDL_SCANCODE_ESCAPE || ev.key.scancode == SDL_SCANCODE_F1) menu_open();
+                else if (ev.key.scancode == SDL_SCANCODE_P) paused = !paused;
+                else if (ev.key.scancode == SDL_SCANCODE_F3) pending_menu |= M_RESET;
+                else if (ev.key.scancode == SDL_SCANCODE_F4) { settings.square_pixels = !settings.square_pixels; settings_save(); }
+                else if (ev.key.scancode == SDL_SCANCODE_F5) { widescreen = !widescreen; pending_menu |= M_WIDESCREEN; settings_save(); }
                 else if (ev.key.scancode == SDL_SCANCODE_F12) {
-                    /* save the game's own 288x224 frame, enlarged 2x, as a BMP */
+                    /* save the game's own frame, enlarged 2x, as a BMP */
                     char dir[1024], path[1200];
                     SDL_snprintf(dir, sizeof dir, "%sscreenshots", SDL_GetBasePath() ? SDL_GetBasePath() : "");
                     SDL_CreateDirectory(dir);
@@ -194,13 +252,56 @@ int main(int argc, char **argv) {
                     SDL_DestroySurface(src); SDL_DestroySurface(big);
                 }
                 else if (ev.key.scancode == SDL_SCANCODE_F11 ||
-                         (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT)))
-                    SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
+                         (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
+                    settings.fullscreen = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN); pending_menu |= M_FULLSCREEN; settings_save();
+                }
+                break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+                if (menu_is_open()) {
+                    if (menu_capturing() == 2) pending_menu |= menu_capture_button(ev.gbutton.button);
+                    else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) pending_menu |= menu_nav(NAV_OK);
+                    else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) pending_menu |= menu_nav(NAV_BACK);
+                    else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) pending_menu |= menu_nav(NAV_CLEAR);
+                }
+                break;
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION:   /* triggers can be bound too */
+                if (menu_is_open() && menu_capturing() == 2 && ev.gaxis.value > 20000) {
+                    if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) pending_menu |= menu_capture_button(PAD_LT);
+                    if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) pending_menu |= menu_capture_button(PAD_RT);
+                }
                 break;
             }
         }
 
-        if (!paused) {
+        /* gamepads: Start + Select chord, and menu navigation with auto-repeat */
+        for (int i = 0; i < 2; i++) {
+            if (!pads[i]) continue;
+            bool coin, start; chord_update(i, pads[i], &coin, &start);   /* (also run inside read_inputs) */
+            if (menu_is_open() && !menu_capturing()) {
+                int d = pad_nav_dir(pads[i]); Uint64 now = SDL_GetTicksNS();
+                if (d != nav_last[i]) { nav_last[i] = d; nav_next[i] = now + 400000000ull; if (d >= 0) pending_menu |= menu_nav(d); }
+                else if (d >= 0 && now >= nav_next[i]) { nav_next[i] = now + 120000000ull; pending_menu |= menu_nav(d); }
+            } else nav_last[i] = -1;
+        }
+        if (chord_menu) {
+            chord_menu = false;
+            if (menu_is_open()) { if (!menu_capturing()) pending_menu |= menu_nav(NAV_BACK); } else menu_open();
+        }
+        if (pending_menu) {   /* act on what the menu (or a hotkey) changed */
+            int r = pending_menu; pending_menu = 0;
+            if (r & M_QUIT) running = false;
+            if (r & M_DIPS) {
+                machine_set_dips(settings.dswa, settings.dswb);
+                if (input_log) { fprintf(input_log, "D %ld %02X %02X\n", machine_frame_count(), settings.dswa, settings.dswb); fflush(input_log); }
+            }
+            if (r & M_FULLSCREEN) SDL_SetWindowFullscreen(win, settings.fullscreen != 0);
+            if (r & (M_WIDESCREEN | M_RESET)) {
+                machine_set_widescreen(widescreen); machine_reset(); input_log_open();
+                if (audio) SDL_ClearAudioStream(audio);
+            }
+        }
+
+        if (!paused && !menu_is_open()) {
             uint32_t bits = read_inputs();
             /* ---- frame pacing ----
                If the display refresh is (close to) a whole multiple of the game's 60.606 Hz, run exactly
@@ -267,13 +368,14 @@ int main(int argc, char **argv) {
 
         int vw = widescreen ? WIDE_W : VIDEO_W;
         machine_render_wide(fb, vw);
+        menu_draw(fb, vw, VIDEO_H);
         SDL_Rect srcr = { 0, 0, vw, VIDEO_H };
         SDL_UpdateTexture(tex, &srcr, fb, vw * 4);
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         int ww, wh; SDL_GetCurrentRenderOutputSize(ren, &ww, &wh);
         /* the arcade monitor shows 288x224 as 4:3, so each pixel is 1.037 times wider than tall */
-        float aspect = square_pixels ? (float)vw / VIDEO_H : (4.0f / 3.0f) * vw / VIDEO_W;
+        float aspect = settings.square_pixels ? (float)vw / VIDEO_H : (4.0f / 3.0f) * vw / VIDEO_W;
         float dw = (float)ww, dh = dw / aspect;
         if (dh > wh) { dh = (float)wh; dw = dh * aspect; }
         SDL_FRect dst = { (ww - dw) / 2, (wh - dh) / 2, dw, dh };

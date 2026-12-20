@@ -1,0 +1,38 @@
+/* menu.h - in-game settings menu, settings file and control bindings */
+#ifndef MENU_H
+#define MENU_H
+#include <SDL3/SDL.h>
+#include <stdint.h>
+
+enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_SHOOT, A_JUMP, A_COIN, A_START, A_COUNT };
+#define PAD_LT 100          /* triggers act as buttons */
+#define PAD_RT 101
+#define PAD_NONE -1
+
+typedef struct {
+    int widescreen, square_pixels, fullscreen;
+    uint8_t dswa, dswb;                      /* DIP switches, active low, as the board reads them */
+    SDL_Scancode key[A_COUNT][2];            /* two keys per action (0 = none) */
+    int pad[A_COUNT][2];                     /* two gamepad buttons per action (PAD_NONE = none) */
+} Settings;
+
+extern Settings settings;
+
+void settings_defaults(void);
+void settings_load(void);
+void settings_save(void);
+void bindings_defaults(void);
+
+/* what the caller must do after a menu input */
+enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32 };
+enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_CLEAR };
+
+void menu_open(void);
+int  menu_is_open(void);
+int  menu_capturing(void);            /* waiting for a key/button to bind: 1 = key, 2 = button */
+int  menu_nav(int nav);               /* returns M_ flags */
+int  menu_capture_key(SDL_Scancode sc);
+int  menu_capture_button(int button);
+void menu_draw(uint32_t *fb, int w, int h);
+
+#endif

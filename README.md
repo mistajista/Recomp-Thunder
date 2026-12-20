@@ -22,7 +22,10 @@ built executables are derived from those ROMs and are deliberately excluded (see
   room is widened band by band (also on the splash screens between areas), a level's end walls
   at both ends are moved out to the 16:9 edges with the gap filled from the wall beside them, text screens are pillarboxed, the status display is spread to the edges, and the player's shots reach the
   16:9 edges (the one widescreen-only gameplay change). 4:3 mode is frame-exact to the arcade.
-- Planned: mod hooks, DIP switch settings.
+- In-game settings menu (Esc / F1, or Start + Select on a gamepad) in the arcade's own font:
+  display mode, every DIP switch (mapped from the game's test screen), and remappable keyboard
+  and gamepad controls, saved to settings.ini.
+- Planned: mod hooks.
 
 ## How it works
 

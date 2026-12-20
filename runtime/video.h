@@ -23,6 +23,10 @@ typedef struct {
 } VideoState;
 
 void video_init(const VideoRoms *r);
+/* overlay text in the game's own font; tint 0 = the font's own colours */
+void video_draw_text(uint32_t *out, int w, int h, int x, int y, const char *str, uint32_t tint);
+int video_font_tile(int code, int x, int y);
+uint32_t video_font_color(int pen);
 void video_render(const VideoState *v, uint32_t *out);
 /* wider output centred on the original screen; width <= 512, out is width x VIDEO_H */
 void video_render_wide(const VideoState *v, uint32_t *out, int width);
