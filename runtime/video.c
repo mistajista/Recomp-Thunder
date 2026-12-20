@@ -70,6 +70,37 @@ static int pillar;                        /* 4:3 picture in the middle, status r
 
 /* Columns before the start / after the end of a level map are filled by the game with tile FF03
    in every row. In the widescreen margins, mirror the nearest real columns into that void. */
+/* remembered level edges (see build_margin_map); cleared whenever a non-level screen shows,
+   because the splash before a level uses the same scroll position as the level itself */
+static int have_prev, prev_xs, cam, edge_valid, edge, edge_full, edge_plain, edge_tex, redge_valid, redge, redge_full, redge_plain, redge_tex;
+static void edges_reset(void) { have_prev = 0; edge_valid = 0; redge_valid = 0; }
+
+/* textured (rock): the columns vary down their height, unlike a built wall */
+static int textured_cols(const VideoState *v, int c0, int n) {
+    int sum = 0;
+    for (int k = 0; k < n; k++) {
+        int c = (c0 + k) & 63, nd = 0; uint16_t seen[32];
+        for (int r = 0; r < 32; r++) {
+            uint16_t t = (uint16_t)(v->vram0[2 * (r * 64 + c)] << 8 | v->vram0[2 * (r * 64 + c) + 1]); int f = 0;
+            for (int j = 0; j < nd; j++) if (seen[j] == t) { f = 1; break; }
+            if (!f) seen[nd++] = t;
+        }
+        sum += nd;
+    }
+    return sum > 12 * n;
+}
+
+static int plain_cols(const VideoState *v, int c0, int n) {
+    for (int k = 1; k < n; k++) {
+        int c = (c0 + k) & 63;
+        for (int r = 0; r < 32; r++) {
+            int a = 2 * (r * 64 + c0), b = 2 * (r * 64 + c);
+            if (v->vram0[a] != v->vram0[b] || v->vram0[a + 1] != v->vram0[b + 1]) return 0;
+        }
+    }
+    return 1;
+}
+
 static void build_margin_map(const VideoState *v) {
     for (int x = 0; x < OW; x++) xsrc[x] = (int16_t)(x - MARGIN);
     if (MARGIN <= 0) return;
@@ -81,6 +112,10 @@ static void build_margin_map(const VideoState *v) {
     }
     int xs = v->xscroll0[0], dx = 47;
     #define ISVOID(ox) (voidcol[((((ox) + VIS_X0) + xs - dx) & 0x1FF) >> 3])
+    #define TCOL(ox) (((((ox) + VIS_X0) + xs - dx) & 0x1FF) >> 3)
+    /* plain: n tile columns starting at screen x `from` are identical (no door or other feature) */
+    #define PLAIN(from, n) plain_cols(v, TCOL(from), n)
+    #define TEXTURED(from, n) textured_cols(v, TCOL(from), n)
     /* only when the original screen itself shows real level */
     int real = 0; for (int ox = 0; ox < VIDEO_W; ox += 8) if (!ISVOID(ox)) { real = 1; break; }
     if (!real) return;
@@ -90,7 +125,6 @@ static void build_margin_map(const VideoState *v) {
        follow (no posts, cracks or shadows to duplicate), joining the real level seamlessly. */
     /* The edge is remembered in unwrapped scroll coordinates, because once the player walks
        right the game reuses the empty tile columns beyond it for scenery further right. */
-    static int have_prev, prev_xs, cam, edge_valid, edge, edge_full, redge_valid, redge, redge_full;
     int xs9 = xs & 0x1FF;
     if (have_prev) {
         int d = ((xs9 - prev_xs + 256) & 0x1FF) - 256;
@@ -104,7 +138,11 @@ static void build_margin_map(const VideoState *v) {
        the last 48 px scroll in and the gap opens up, so nothing ever jumps. */
     if (ISVOID(-MARGIN)) {
         int b = -MARGIN; while (b < VIDEO_W && ISVOID(b)) b++;          /* first real pixel */
-        if (b < VIDEO_W) { if (!edge_valid) edge_full = (b >= 0); edge = cam + b; edge_valid = 1; }
+        if (b < VIDEO_W) {
+            if (!edge_valid) edge_full = (b >= 0);
+            if (b >= -MARGIN - 16 || !edge_valid) { edge_plain = PLAIN(b, 5); edge_tex = TEXTURED(b, 3); }   /* re-checked while drawn (levels draw in over a few frames) */
+            edge = cam + b; edge_valid = 1;
+        }
     }
     if (edge_valid) {
         int b = edge - cam;                                              /* edge in screen pixels */
@@ -113,7 +151,11 @@ static void build_margin_map(const VideoState *v) {
         else {
             const int wall = 40;
             int sh = edge_full ? MARGIN : b + MARGIN; if (sh < 0) sh = 0; if (sh > MARGIN) sh = MARGIN;
-            for (int x = 0; x < OW; x++) {
+            if (edge_plain)                                              /* plain wall: just carry it on */
+                for (int x = 0; x < OW; x++) { int u = (x - MARGIN) - b; if (u < 0) xsrc[x] = (int16_t)(b + (u & 7)); }
+            else if (edge_tex)                                           /* rock: a copy of the 48 px beside it */
+                for (int x = 0; x < OW; x++) { int u = (x - MARGIN) - b; if (u < 0 && u >= -sh) xsrc[x] = (int16_t)(b + u + 48); }
+            else for (int x = 0; x < OW; x++) {
                 int u = (x - MARGIN) - b;
                 if (u < -sh) continue;                                   /* beyond: stays void */
                 else if (u < wall - sh) xsrc[x] = (int16_t)(b + u + sh);
@@ -135,6 +177,7 @@ static void build_margin_map(const VideoState *v) {
         if (e >= 0) {
             while (e > 0 && ISVOID(e - 1)) e--;                         /* first void pixel */
             if (!redge_valid) redge_full = (e >= VIDEO_W + 2 * MARGIN - 16 || e <= VIDEO_W);  /* wall not yet visible */
+            redge_plain = PLAIN(e - 32, 4); redge_tex = TEXTURED(e - 24, 3);   /* re-checked while drawn */
             redge = cam + e; redge_valid = 1;
         }
     }
@@ -145,7 +188,11 @@ static void build_margin_map(const VideoState *v) {
         else {
             const int wall = 32;
             int sh = redge_full ? MARGIN : VIDEO_W + MARGIN - e; if (sh < 0) sh = 0; if (sh > MARGIN) sh = MARGIN;
-            for (int x = 0; x < OW; x++) {
+            if (redge_plain)                                             /* plain wall: just carry it on */
+                for (int x = 0; x < OW; x++) { int v_ = (x - MARGIN) - e; if (v_ >= 0) xsrc[x] = (int16_t)(e - 8 + (v_ & 7)); }
+            else if (redge_tex)                                          /* rock: a copy of the 48 px beside it */
+                for (int x = 0; x < OW; x++) { int v_ = (x - MARGIN) - e; if (v_ >= 0 && v_ < 48) xsrc[x] = (int16_t)(e - 48 + v_); }
+            else for (int x = 0; x < OW; x++) {
                 int v = (x - MARGIN) - e;
                 if (v >= sh) continue;                                        /* beyond: stays void */
                 else if (v >= sh - wall) xsrc[x] = (int16_t)(e + v - sh);     /* the wall, moved out */
@@ -154,6 +201,9 @@ static void build_margin_map(const VideoState *v) {
         }
     }
     #undef ISVOID
+    #undef TCOL
+    #undef PLAIN
+    #undef TEXTURED
 }
 
 static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer, int prival) {
@@ -294,6 +344,7 @@ void video_render_wide(const VideoState *v, uint32_t *out, int width) {
     use_rowmap = 0; room_spread = 0;
     int splash = width == VIDEO_W + 96 && !v->titleroom && !v->pillarbox && room_showing(v);
     if (width == VIDEO_W + 96 && (v->titleroom || splash)) {
+        edges_reset();
         room_spread = splash;          /* splash carries the in-game status display: spread it as in play */
         VideoState o = *v; o.titleroom = 0; o.pillarbox = 0;
         OW = width; MARGIN = 48;
@@ -313,6 +364,7 @@ void video_render_wide(const VideoState *v, uint32_t *out, int width) {
     }
     pillar = 0;
     if (width > VIDEO_W && v->pillarbox) {     /* non-level screens: original picture in the middle, black sides */
+        edges_reset();
         OW = width > MAXW ? MAXW : width; MARGIN = (OW - VIDEO_W) / 2;
         for (int x = 0; x < OW; x++) xsrc[x] = (int16_t)(x - MARGIN);
         pillar = 1;
