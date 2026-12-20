@@ -20,6 +20,7 @@ static const Dip dips[] = {   /* reg 0 = switch A, 1 = switch B; values are the 
     { "BONUS LIFE",   1, 0x40, 2, {0x40, 0x00}, {"70000/200000", "100000/300000"} },
     { "CONTINUES",    1, 0x01, 2, {0x01, 0x00}, {"6", "3"} },
     { "LEVEL SELECT", 1, 0x08, 2, {0x08, 0x00}, {"NO", "YES"} },
+    { "INVINCIBLE",   0, 0x08, 2, {0x08, 0x00}, {"OFF", "ON"} },   /* hidden arcade switch: not on the test screen */
     { "DEMO SOUND",   0, 0x10, 2, {0x10, 0x00}, {"ON", "OFF"} },
     { "COIN 1",       0, 0x60, 4, {0x60, 0x40, 0x20, 0x00}, {"1 COIN 1 CREDIT", "1 COIN 3 CREDITS", "2 COINS 1 CREDIT", "3 COINS 1 CREDIT"} },
     { "COIN 2",       0, 0x03, 4, {0x03, 0x02, 0x01, 0x00}, {"1 COIN 1 CREDIT", "1 COIN 2 CREDITS", "1 COIN 5 CREDITS", "1 COIN 6 CREDITS"} },
@@ -159,7 +160,11 @@ static int main_change(int dir) {
     if (sel == I_SCREEN) { settings.widescreen = !settings.widescreen; return M_WIDESCREEN; }
     if (sel == I_PIXELS) { settings.square_pixels = !settings.square_pixels; return 0; }
     if (sel == I_FULL) { settings.fullscreen = !settings.fullscreen; return M_FULLSCREEN; }
-    if (sel >= I_DIP0 && sel < I_DIP0 + NDIPS) { dip_step(&dips[sel - I_DIP0], dir); note = "APPLIES FROM THE NEXT GAME"; return M_DIPS; }
+    if (sel >= I_DIP0 && sel < I_DIP0 + NDIPS) {
+        dip_step(&dips[sel - I_DIP0], dir);
+        note = strcmp(dips[sel - I_DIP0].label, "INVINCIBLE") ? "APPLIES FROM THE NEXT GAME" : "WORKS STRAIGHT AWAY";
+        return M_DIPS;
+    }
     return 0;
 }
 

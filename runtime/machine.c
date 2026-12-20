@@ -123,7 +123,7 @@ static void wr1(M6809 *c, uint16_t a, uint8_t v) {
 static uint8_t rd2(M6809 *c, uint16_t a) {
     (void)c;
     if (a < 0x1800) return shared[a];
-    if (a < 0x2000) return spriteram[a - 0x1800];
+    if (a < 0x2000) return ws_active ? dspriteram[a - 0x1800] : spriteram[a - 0x1800];   /* shadow list: read what it wrote */
     if (a >= 0x2000 && a < 0x6000 && vread_log) fprintf(vread_log, "%ld 2 %04X %04X\n", frame, a - 0x2000, cpu2.ipc);
     if (a < 0x4000) return vram0[a - 0x2000];
     if (a < 0x6000) return vram1[a - 0x4000];
@@ -301,14 +301,34 @@ void rt_ws_hook2(M6809 *c, int site) {
     for (int i = 0; i < 96; i++) save_stack[i] = rd2(c, (uint16_t)(c->s - 96 + i));
     int save_bank = bank2;
     M6809 k = *c;
-    /* call 830D (build list), which returns into 848B (hide unused slots), which returns to 0000 */
+    /* call 81BB (sort the visible objects into the draw list at 0000), which returns into 830D
+       (build the sprite list), then 848B (hide unused slots), then 0000 */
     k.s = (uint16_t)(c->s - 2); wr2(&k, k.s, 0x00); wr2(&k, (uint16_t)(k.s + 1), 0x00);
     k.s -= 2; wr2(&k, k.s, 0x84); wr2(&k, (uint16_t)(k.s + 1), 0x8B);
-    k.pc = 0x830D; k.irq_line = 0; k.firq_line = 0; k.cc |= CC_I | CC_F; k.halted = 0;
+    k.s -= 2; wr2(&k, k.s, 0x83); wr2(&k, (uint16_t)(k.s + 1), 0x0D);
+    k.pc = 0x81BB; k.irq_line = 0; k.firq_line = 0; k.cc |= CC_I | CC_F; k.halted = 0;
     k.bad_pc = ws_bad; k.cyc = 0; k.budget = 2000000;
+    /* Scenery objects (signs etc., main CPU table at 5000, types 48+) are marked hidden by the game
+       (D89E) once they are 32 px past the 4:3 screen edges. For this display-only rebuild, show
+       the ones that are still inside the 16:9 picture, then put the flags back. */
+    int unhide[64], nun = 0, todo = shared[0x1650];
+    for (int i = 0; i < 64 && todo > 0; i++) {
+        uint8_t *o = &shared[0x1000 + i * 16];
+        if (o[0] == 0xFF || (o[0] & 0x7F) < 0x48) continue;
+        todo--;
+        if (!(o[0] & 0x80)) continue;
+        int16_t x = (int16_t)(o[10] << 8 | o[11]), y = (int16_t)(o[12] << 8 | o[13]);
+        if (y < (int16_t)0xFF00 || y >= 0x0F00) continue;
+        if ((x >= (int16_t)0xFB00 && x < (int16_t)0xFE00) || (x >= 0x1400 && x < 0x1700)) { o[0] &= 0x7F; unhide[nun++] = i; }
+    }
+    static uint8_t save_list[0x100];
+    memcpy(save_list, shared, sizeof save_list);                 /* the game's own sorted draw list */
+    shared[0x1652] = (uint8_t)(shared[0x1652] + nun);            /* visible count the sort uses (DP 16: restored below) */
     ws_stop = 0; ws_active = 1; rt_clone = 1;
     cpu2_run(&k);
     ws_active = 0; rt_clone = 0;
+    for (int j = 0; j < nun; j++) shared[0x1000 + unhide[j] * 16] |= 0x80;
+    memcpy(shared, save_list, sizeof save_list);
     if (!(ws_stop && k.pc == 0) && !err[0]) snprintf(err, sizeof err, "widescreen: sprite list rebuild did not return (pc %04X)", k.pc);
     for (int i = 0; i < 256; i++) wr2(c, (uint16_t)(dp + i), save_dp[i]);
     for (int i = 0; i < 96; i++) wr2(c, (uint16_t)(c->s - 96 + i), save_stack[i]);
