@@ -166,7 +166,7 @@ int main(int argc, char **argv) {
     SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_SetWindowMinimumSize(win, 288, 216);
     SDL_HideCursor();   /* no mouse pointer over the game (it reappears outside the window) */
-    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, WIDE_W, VIDEO_H);
+    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, WIDE_W * 2, VIDEO_H);
     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
 
     SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, AUDIO_RATE };
@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
     machine_set_widescreen(widescreen); machine_reset();
     if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
     input_log_open();
-    static uint32_t fb[WIDE_W * VIDEO_H];
+    static uint32_t fb[WIDE_W * VIDEO_H], fb2[WIDE_W * VIDEO_H], fbx[WIDE_W * 2 * VIDEO_H];   /* left / right half of each pixel, and both */
     static float abuf[AUDIO_SAMPLES_PER_FRAME];
     const int target_queued = AUDIO_SAMPLES_PER_FRAME * 3 * (int)sizeof(float);   /* ~50 ms of audio */
     const Uint64 frame_ns = (Uint64)(1e9 / MACHINE_FPS);
@@ -191,6 +191,8 @@ int main(int argc, char **argv) {
     bool vsync_ok = SDL_SetRenderVSync(ren, 1);
     double present_ema_ns = 0;      /* measured time between presents (slowly averaged) */
     bool locked = false;            /* one game frame every k refreshes (with hysteresis) */
+    double lost_ns = 0;             /* locked mode: time lost to missed refreshes, to be caught up */
+    bool redraw = true;
     int lock_count = 0;
     double queued_ema = -1, cur_ratio = 0;
     Uint64 last_present = 0;
@@ -311,6 +313,7 @@ int main(int argc, char **argv) {
                 if (input_log) { fprintf(input_log, "D %ld %02X %02X\n", machine_frame_count(), settings.dswa, settings.dswb); fflush(input_log); }
             }
             if (r & M_FULLSCREEN) SDL_SetWindowFullscreen(win, settings.fullscreen != 0);
+            redraw = true;
             if (r & (M_WIDESCREEN | M_RESET)) {
                 machine_set_widescreen(widescreen); machine_reset(); input_log_open();
                 if (audio) SDL_ClearAudioStream(audio);
@@ -336,12 +339,17 @@ int main(int argc, char **argv) {
             int frames = 0;
             if (locked) {
                 if (++present_count >= k) { present_count = 0; frames = 1; }
+                /* a missed refresh (the PC was busy) would slow the game down and starve the sound:
+                   once a whole game frame has been lost, run an extra one */
+                double one = present_ema_ns * k;
+                if (lost_ns >= one) { frames++; lost_ns -= one; if (lost_ns > one * 3) lost_ns = 0; }
                 next_frame = SDL_GetTicksNS();
             } else {
                 Uint64 now = SDL_GetTicksNS();
                 while (now >= next_frame && frames < 4) { frames++; next_frame += frame_ns; }
                 if (now > next_frame + frame_ns * 4) next_frame = now;
             }
+            if (frames) redraw = true;
             for (int f = 0; f < frames; f++) {
                 run_frame_logged(bits, audio ? abuf : NULL);
                 if (audio) SDL_PutAudioStreamData(audio, abuf, sizeof abuf);
@@ -383,10 +391,15 @@ int main(int argc, char **argv) {
         }
 
         int vw = widescreen ? WIDE_W : VIDEO_W;
-        machine_render_wide(fb, vw);
-        menu_draw(fb, vw, VIDEO_H);
-        SDL_Rect srcr = { 0, 0, vw, VIDEO_H };
-        SDL_UpdateTexture(tex, &srcr, fb, vw * 4);
+        if (redraw || menu_is_open()) {     /* on a 120 Hz screen each game frame is shown twice: draw it once */
+            int two = machine_render_halves(fb, fb2, vw);
+            menu_draw(fb, vw, VIDEO_H);
+            if (two) menu_draw(fb2, vw, VIDEO_H);
+            for (int i = 0; i < vw * VIDEO_H; i++) { fbx[i * 2] = fb[i]; fbx[i * 2 + 1] = two ? fb2[i] : fb[i]; }
+            SDL_Rect srcr = { 0, 0, vw * 2, VIDEO_H };
+            SDL_UpdateTexture(tex, &srcr, fbx, vw * 8);
+            redraw = menu_is_open();        /* once more after the menu closes */
+        }
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         int ww, wh; SDL_GetCurrentRenderOutputSize(ren, &ww, &wh);
@@ -395,13 +408,18 @@ int main(int argc, char **argv) {
         float dw = (float)ww, dh = dw / aspect;
         if (dh > wh) { dh = (float)wh; dw = dh * aspect; }
         SDL_FRect dst = { (ww - dw) / 2, (wh - dh) / 2, dw, dh };
-        SDL_FRect srcf = { 0, 0, (float)vw, (float)VIDEO_H };
+        SDL_FRect srcf = { 0, 0, (float)vw * 2, (float)VIDEO_H };
         SDL_RenderTexture(ren, tex, &srcf, &dst);
         SDL_RenderPresent(ren);
         {   /* measure the real refresh interval (ignores outliers such as window drags) */
             Uint64 t = SDL_GetTicksNS();
             if (last_present) {
                 double dt = (double)(t - last_present);
+                if (locked && present_ema_ns > 0 && !paused && !menu_is_open()) {
+                    /* long and short intervals even out; what remains is time really lost */
+                    lost_ns = lost_ns * 0.998 + (dt - present_ema_ns);
+                    if (lost_ns < -present_ema_ns) lost_ns = -present_ema_ns;
+                } else lost_ns = 0;
                 if (present_ema_ns <= 0) { if (dt > 2e6 && dt < 50e6) present_ema_ns = dt; }
                 else if (dt > present_ema_ns * 0.8 && dt < present_ema_ns * 1.25) present_ema_ns += (dt - present_ema_ns) * 0.002;
                 else if (dt > 2e6 && dt < 50e6 && ++odd_count > 240) { present_ema_ns = dt; odd_count = 0; }   /* refresh rate really changed */

@@ -11,6 +11,7 @@
 #include <math.h>
 #include "video.h"
 
+static void unpack_tiles(void);
 static uint8_t tiles0[0x18000], tiles1[0xC000];   /* MAME-shuffled planar tile data */
 static uint8_t sprites[0x80000];
 static uint8_t prom_tilelut[0x800], prom_sprlut[0x800], prom_addr[0x20];
@@ -34,6 +35,7 @@ void video_init(const VideoRoms *r) {
     memcpy(tiles0, r->tiles0_a, 0x10000); memcpy(tiles0 + 0x10000, r->tiles0_b, 0x8000);
     memcpy(tiles1, r->tiles1_a, 0x8000);  memcpy(tiles1 + 0x8000, r->tiles1_b, 0x4000);
     shuffle_tiles(tiles0, 0x18000); shuffle_tiles(tiles1, 0xC000);
+    unpack_tiles();
     memcpy(sprites, r->sprites, 0x80000);
     memcpy(prom_tilelut, r->prom_tilelut, 0x800); memcpy(prom_sprlut, r->prom_sprlut, 0x800);
     memcpy(prom_addr, r->prom_addr, 0x20);
@@ -54,6 +56,13 @@ void video_init(const VideoRoms *r) {
 static inline int tile_pixel(const uint8_t *gfx, int third, int code, int x, int y) {
     int o = code * 8 + y; int bit = 7 - x;
     return ((gfx[2 * third + o] >> bit & 1) << 2) | ((gfx[third + o] >> bit & 1) << 1) | (gfx[o] >> bit & 1);
+}
+
+/* every tile unpacked to one byte per pixel (drawing from the planar data took most of a frame's time) */
+static uint8_t unpacked0[0x1000 * 64], unpacked1[0x800 * 64];
+static void unpack_tiles(void) {
+    for (int c = 0; c < 0x1000; c++) for (int i = 0; i < 64; i++) unpacked0[c * 64 + i] = (uint8_t)tile_pixel(tiles0, 0x8000, c, i & 7, i >> 3);
+    for (int c = 0; c < 0x800; c++) for (int i = 0; i < 64; i++) unpacked1[c * 64 + i] = (uint8_t)tile_pixel(tiles1, 0x4000, c, i & 7, i >> 3);
 }
 
 /* visible area in MAME bitmap coordinates */
@@ -215,42 +224,70 @@ static void build_margin_map(const VideoState *v) {
     #undef TEXTURED
 }
 
-static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer, int prival) {
-    const uint8_t *vram = chip ? v->vram1 : v->vram0;
-    const uint8_t *gfx = chip ? tiles1 : tiles0;
-    int third = chip ? 0x4000 : 0x8000;
-    int xs = chip ? v->xscroll1[layer] : v->xscroll0[layer];
-    int ys = chip ? v->yscroll1[layer] : v->yscroll0[layer];
-    int dx = (chip ? 46 : 47) + (layer ? 2 : 0);   /* set_offset + adj[] */
-    int dy = -9;
-    int hud = (chip == 1 && layer == 1);        /* fixed status layer: keep it to the original 288 columns */
-    for (int y = 0; y < VIDEO_H; y++) {
-        int ty = ((y + VIS_Y0) + ys - dy) & 0xFF;
-        for (int x = 0; x < OW; x++) {
-            int ox = x - MARGIN;                    /* x in original-screen coordinates */
-            if (hud && MARGIN >= 8 && (!use_rowmap || room_spread) && (y < 24 || y >= 208)) {   /* 208: machine-gun counter row */
+/* half-pixel scrolling: whole-pixel shift of the world for the picture being drawn (see video_render_halves) */
+static int world_dx;
+
+/* which original-screen column each output column of a row shows (NOCOL = nothing), and how many
+   columns from there on are consecutive, so that whole tiles can be drawn or skipped at once */
+#define NOCOL (-32768)
+static void row_columns(const VideoState *v, int hud, int layerbit, int y, int16_t *src, uint8_t *run) {
+    for (int x = 0; x < OW; x++) {
+        int ox = x - MARGIN;                    /* x in original-screen coordinates */
+        if (hud) {
+            if (MARGIN >= 8 && (!use_rowmap || room_spread) && (y < 24 || y >= 208)) {   /* 208: machine-gun counter row */
                 /* widescreen status rows: player-1 items (x < 96) move out to the left edge and
                    player-2 / timer items (x >= 216) to the right; high score and life bar stay */
                 int sh = MARGIN - 8;
                 if (ox + sh < 96) ox += sh;
                 else if (ox - sh >= 216) ox -= sh;
-                else if (ox < 96 || ox >= 216) continue;
+                else if (ox < 96 || ox >= 216) ox = NOCOL;
             }
-            if (hud && (ox < 0 || ox >= VIDEO_W)) continue;
-            if (!hud && pillar && (ox < 0 || ox >= VIDEO_W)) continue;
-            if (!hud) ox = use_rowmap ? xsrc_row[y][x] : xsrc[x];
-            int tx = ((ox + VIS_X0) + xs - dx) & 0x1FF;
-            int idx = (ty >> 3) * 64 + (tx >> 3);
-            int base = (layer << 12) + 2 * idx;
-            int code = vram[base] | ((vram[base + 1] & 3) << 8), attr = vram[base + 1];
-            if (!chip)
-                code = (code & 0xFF) | (((prom_addr[((layer & 1) << 4) + (((code >> 8) & 3) << 2)] & 0x0E) >> 1) << 8) | (v->tilebank << 11);
-            else
-                code = (code & 0xFF) | (((prom_addr[((layer & 1) << 4) + ((code >> 8) & 3)] & 0xE0) >> 5) << 8);
-            int pix = tile_pixel(gfx, third, code, tx & 7, ty & 7);
-            if (pix == 7) continue;                   /* transparent pen */
-            out[y * OW + x] = palette[prom_tilelut[(attr * 8 + pix) & 0x7FF]];
-            prio[y][x] = (uint8_t)prival;
+            if (ox < 0 || ox >= VIDEO_W) ox = NOCOL;
+        } else if (pillar && (ox < 0 || ox >= VIDEO_W)) ox = NOCOL;
+        else {
+            int sx = x;
+            if (world_dx && v->halflayer[layerbit]) { sx += world_dx; if (sx < 0) sx = 0; if (sx >= OW) sx = OW - 1; }
+            ox = use_rowmap ? xsrc_row[y][sx] : xsrc[sx];
+        }
+        src[x] = (int16_t)ox;
+    }
+    run[OW - 1] = 1;
+    for (int x = OW - 2; x >= 0; x--) run[x] = (uint8_t)(src[x + 1] == src[x] + 1 || (src[x] == NOCOL && src[x + 1] == NOCOL) ? (run[x + 1] < 8 ? run[x + 1] + 1 : 8) : 1);
+}
+
+static void draw_tilemap(const VideoState *v, uint32_t *out, int chip, int layer, int prival) {
+    const uint8_t *vram = chip ? v->vram1 : v->vram0;
+    int xs = chip ? v->xscroll1[layer] : v->xscroll0[layer];
+    int ys = chip ? v->yscroll1[layer] : v->yscroll0[layer];
+    int dx = (chip ? 46 : 47) + (layer ? 2 : 0);   /* set_offset + adj[] */
+    int dy = -9;
+    int hud = (chip == 1 && layer == 1);        /* fixed status layer: keep it to the original 288 columns */
+    int16_t src[MAXW]; uint8_t run[MAXW]; int kind = -1;
+    for (int y = 0; y < VIDEO_H; y++) {
+        int k = hud ? (y < 24 || y >= 208) : 0;
+        if (k != kind || (use_rowmap && !hud)) { row_columns(v, hud, chip * 2 + layer, y, src, run); kind = k; }
+        int ty = ((y + VIS_Y0) + ys - dy) & 0xFF;
+        for (int x = 0; x < OW; ) {
+            if (src[x] == NOCOL) { x += run[x]; continue; }
+            int tx = ((src[x] + VIS_X0) + xs - dx) & 0x1FF;
+            int n = 8 - (tx & 7); if (n > run[x]) n = run[x];
+            int base = (layer << 12) + 2 * ((ty >> 3) * 64 + (tx >> 3));
+            int code = vram[base], attr = vram[base + 1]; const uint8_t *row;
+            if (!chip) {
+                code |= (((prom_addr[((layer & 1) << 4) + ((attr & 3) << 2)] & 0x0E) >> 1) << 8) | (v->tilebank << 11);
+                row = unpacked0 + (code & 0xFFF) * 64 + (ty & 7) * 8;
+            } else {
+                code |= ((prom_addr[((layer & 1) << 4) + (attr & 3)] & 0xE0) >> 5) << 8;
+                row = unpacked1 + (code & 0x7FF) * 64 + (ty & 7) * 8;
+            }
+            uint64_t eight; memcpy(&eight, row, 8);
+            if (eight != 0x0707070707070707ull) {     /* 7 = the transparent pen */
+                uint32_t *o = out + y * OW + x; uint8_t *p = prio[y] + x;
+                row += tx & 7;
+                for (int i = 0; i < n; i++)
+                    if (row[i] != 7) { o[i] = palette[prom_tilelut[attr * 8 + row[i]]]; p[i] = (uint8_t)prival; }
+            }
+            x += n;
         }
     }
 }
@@ -284,7 +321,8 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
                 /* 9-bit sprite x wraps at 512: map into a window centred on the original screen */
                 if (px < -MARGIN - 64) px += 512; else if (px >= 512 - MARGIN - 64) px -= 512;
                 if (pillar && (px < 0 || px >= VIDEO_W)) continue;   /* pillarboxed screens: characters as on the original screen */
-                px += MARGIN; if (px < 0 || px >= OW) continue;
+                px += MARGIN; if (world_dx && !v->sprite_fixed[s >> 4]) px -= world_dx;
+                if (px < 0 || px >= OW) continue;
                 int gx = tx + (flipx ? sizex - 1 - xx : xx);
                 int off = ((gy >> 4) * 256) + ((gx >> 4) * 128) + (gy & 15) * 8 + ((gx & 15) >> 1);
                 int pix = (gx & 1) ? (g[off] & 0x0F) : (g[off] >> 4);
@@ -403,6 +441,17 @@ void video_render_wide(const VideoState *v, uint32_t *out, int width) {
             if (((xs & 0x0E00) >> 9) == layer && (debug_layer_mask >> i & 1)) draw_tilemap(v, out, chip, l, layer);
         }
     if (debug_sprites) draw_sprites(v, out);
+}
+int video_render_halves(const VideoState *v, uint32_t *left, uint32_t *right, int width) {
+    if (!v->half || !v->sprite_fixed || width <= VIDEO_W || v->pillarbox || v->titleroom || room_showing(v)) {
+        video_render_wide(v, left, width); return 0;
+    }
+    /* world half a pixel to the left: the left half of each screen pixel shows the picture as it is,
+       the right half shows it moved by one (and the other way round for the other direction) */
+    world_dx = v->half > 0 ? 0 : -1; video_render_wide(v, left, width);
+    world_dx = v->half > 0 ? 1 : 0;  video_render_wide(v, right, width);
+    world_dx = 0;
+    return 1;
 }
 void video_render(const VideoState *v, uint32_t *out) { video_render_wide(v, out, VIDEO_W); }
 

@@ -135,12 +135,17 @@ static uint8_t rd2(M6809 *c, uint16_t a) {
     if (a < 0x8000) return rom2[bank2 * 0x2000 + (a - 0x6000)];
     return rom2[a];
 }
+/* which object the display-only sprite list is being built for: slots belonging to the player (record
+   0410) are fixed to the screen, everything else moves with the world. Goes through the same
+   two-step buffering as the sprites themselves. */
+static uint16_t sprite_owner; static uint8_t fixed_new[128], fixed_live[128], fixed_snap[128];
+void rt_sprite_owner(M6809 *c) { sprite_owner = c->u; }
 static void wr2(M6809 *c, uint16_t a, uint8_t v) {
     (void)c;
     if (a < 0x1800 && a >= watch_lo && a <= watch_hi) fprintf(stderr, "W %ld cpu2 %04X=%02X pc %04X\n", frame, a, v, cpu2.ipc);
     if (a < 0x1800) { shared[a] = v; if (cmd_log && a >= 0x1500 && a < 0x1600) fprintf(cmd_log, "%ld 2 %04X %02X %04X\n", frame, a + 0x4000, v, cpu2.ipc); return; }
     if (a < 0x2000) {
-        if (ws_active) { if (a < 0x1FF0) dspriteram[a - 0x1800] = v; return; }   /* shadow list: display copy only */
+        if (ws_active) { if (a < 0x1FF0) { dspriteram[a - 0x1800] = v; fixed_new[(a - 0x1800) >> 4] = sprite_owner == 0x0410; } return; }   /* shadow list: display copy only */
         spriteram[a - 0x1800] = v; dspriteram[a - 0x1800] = v; if (a == 0x1FF2) copy_sprites = 1; return;
     }
     if (a < 0x4000) { vram0[a - 0x2000] = v; dvram0[a - 0x2000] = v; log_cpu = 2; log_vram(0, a - 0x2000); return; }
@@ -422,6 +427,26 @@ static void take_snapshot(void) {
         snap.xscroll0[l] = (uint16_t)(scroll0[l * 4] << 8 | scroll0[l * 4 + 1]); snap.yscroll0[l] = scroll0[l * 4 + 2];
         snap.xscroll1[l] = (uint16_t)(scroll1[l * 4] << 8 | scroll1[l * 4 + 1]); snap.yscroll1[l] = scroll1[l * 4 + 2];
     }
+    /* A running jump moves 2.5 pixels a frame, but the hardware scrolls whole pixels: 2, 3, 2, 3...
+       After each step of 2 the world really belongs half a pixel further on; the widescreen picture
+       shows it there, so that every step is 2.5. */
+    {
+        static int prev[4], fast_before; int step[4];
+        for (int i = 0; i < 4; i++) {
+            int x = (i < 2 ? snap.xscroll0[i] : snap.xscroll1[i - 2]) & 0x1FF;
+            step[i] = ((x - prev[i] + 256) & 0x1FF) - 256; prev[i] = x;
+        }
+        int v = (int16_t)(shared[0x406] << 8 | shared[0x407]), fast = v == 0x28 || v == -0x28;
+        int was = snap.half;
+        snap.half = 0;
+        if (rt_widescreen && shared[0x1602] == 6 && (fast || fast_before)) {
+            if (step[0] == 2) snap.half = 1; else if (step[0] == -2) snap.half = -1;
+            else if (step[0] == 0 && fast) snap.half = (int8_t)was;      /* held up by a wall for a moment */
+        }
+        fast_before = fast;
+        for (int i = 0; i < 4; i++) if (step[0]) snap.halflayer[i] = step[i] == step[0];
+        memcpy(fixed_snap, fixed_live, sizeof fixed_snap); snap.sprite_fixed = fixed_snap;
+    }
     snap.backcolor = backcolor; snap.tilebank = tilebank;
     /* main CPU game state (direct page 5600, byte 02): 3 = attract demo, 6 = gameplay (scrolling levels);
        other states are the title and static screens, shown 4:3 in the middle of a widescreen picture */
@@ -457,6 +482,7 @@ void machine_run_frame(float *audio) {
             take_snapshot();
             if (copy_sprites) {   /* sprite chip buffers its list at vblank (MAME copy_sprites) */
                 for (int i = 0; i < 0x800; i += 16) for (int j = 10; j < 16; j++) { spriteram[i + j] = spriteram[i + j - 6]; dspriteram[i + j] = dspriteram[i + j - 6]; }
+                memcpy(fixed_live, fixed_new, sizeof fixed_live);
                 copy_sprites = 0;
             }
         }
@@ -477,6 +503,10 @@ void machine_render(uint32_t *rgb) {
 void machine_render_wide(uint32_t *rgb, int width) {
     if (!snap.vram0) { memset(rgb, 0, (size_t)width * VIDEO_H * 4); return; }
     video_render_wide(&snap, rgb, width);
+}
+int machine_render_halves(uint32_t *left, uint32_t *right, int width) {
+    if (!snap.vram0) { memset(left, 0, (size_t)width * VIDEO_H * 4); return 0; }
+    return video_render_halves(&snap, left, right, width);
 }
 const char *machine_error(void) { return err[0] ? err : NULL; }
 long machine_frame_count(void) { return frame; }

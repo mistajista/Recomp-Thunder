@@ -19,6 +19,9 @@ typedef struct {
     uint8_t yscroll0[2], yscroll1[2];
     uint8_t backcolor, tilebank;
     uint8_t titleroom;                    /* widescreen: the title's control room is showing (widen it) */
+    int8_t half;                          /* widescreen: the world should appear half a pixel further left (1) or right (-1) */
+    uint8_t halflayer[4];                 /* the tile layers that move with the world (chip * 2 + layer) */
+    const uint8_t *sprite_fixed;          /* per sprite slot: 1 = fixed to the screen (the player), not to the world */
     uint8_t pillarbox;                    /* widescreen output, but show the original 4:3 picture centred */
 } VideoState;
 
@@ -30,4 +33,6 @@ uint32_t video_font_color(int pen);
 void video_render(const VideoState *v, uint32_t *out);
 /* wider output centred on the original screen; width <= 512, out is width x VIDEO_H */
 void video_render_wide(const VideoState *v, uint32_t *out, int width);
+/* as above, as two pictures: the left and right halves of every pixel. Returns 1 if they differ. */
+int video_render_halves(const VideoState *v, uint32_t *left, uint32_t *right, int width);
 #endif

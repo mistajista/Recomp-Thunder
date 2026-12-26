@@ -28,6 +28,7 @@ void machine_set_dips(uint8_t dswa, uint8_t dswb);
 void machine_run_frame(float *audio);
 /* the video state as of the last vblank (what the screen shows) */
 void machine_render(uint32_t *rgb_out);
+int machine_render_halves(uint32_t *left, uint32_t *right, int width);
 void machine_render_wide(uint32_t *rgb_out, int width);
 /* diagnostics: non-NULL if a CPU reached code that was not recompiled */
 const char *machine_error(void);

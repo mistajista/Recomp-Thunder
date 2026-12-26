@@ -32,6 +32,10 @@ WIDESCREEN = {
     # widened by 64 px each side (active only inside that copy: rt_clone).
     'cpu2': {
         0x849A: ('rt_widescreen', 'pre', 'rt_ws_hook2(c, 0x849A);'),
+        # display-only list: note which object each sprite belongs to (half-pixel scrolling)
+        0x8347: ('rt_clone', 'pre', 'rt_sprite_owner(c);'),
+        0x83D7: ('rt_clone', 'pre', 'rt_sprite_owner(c);'),
+        0x8425: ('rt_clone', 'pre', 'rt_sprite_owner(c);'),
         0x8380: ('rt_clone', 'imm', (0x0140, 0x0180)),   # piece routine 8343: x < 320 -> x < 384
         0x8386: ('rt_clone', 'imm', (0xFFE0, 0xFFA0)),   #                     x >= -32 -> x >= -96
         0x839F: ('rt_clone', 'imm', (0x0140, 0x0180)),   #   (mirrored objects)
@@ -94,7 +98,7 @@ WIDESCREEN = {
         0xBD0B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
     },
 }
-HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
+HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
 
 def patches_for(cpu):
     return WIDESCREEN.get(cpu, {})

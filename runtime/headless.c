@@ -94,6 +94,12 @@ int main(int argc, char **argv) {
             long slo = 0, shi = 1L << 40;   /* SAVERANGE=lo-hi: render every frame but only save these */
             if (getenv("SAVERANGE")) sscanf(getenv("SAVERANGE"), "%ld-%ld", &slo, &shi);
             if (f < slo || f > shi) continue;
+            if (getenv("HALVES")) {   /* the double-width picture the game window shows */
+                static uint32_t a[512 * VIDEO_H], b[512 * VIDEO_H]; int two = machine_render_halves(a, b, W);
+                char n2[64]; snprintf(n2, sizeof n2, "half_%05ld.ppm", f); FILE *h = fopen(n2, "wb"); fprintf(h, "P6\n%d %d\n255\n", W * 2, VIDEO_H);
+                for (int i = 0; i < W * VIDEO_H; i++) for (int k = 0; k < 2; k++) { uint32_t c = k && two ? b[i] : a[i]; uint8_t p[3] = {c >> 16, c >> 8, c}; fwrite(p, 1, 3, h); }
+                fclose(h);
+            }
             char n[64]; snprintf(n, sizeof n, "frame_%05ld.ppm", f);
             FILE *o = fopen(n, "wb"); fprintf(o, "P6\n%d %d\n255\n", W, VIDEO_H);
             for (int i = 0; i < W * VIDEO_H; i++) { uint8_t p[3] = {rgb[i] >> 16, rgb[i] >> 8, rgb[i]}; fwrite(p, 1, 3, o); }
