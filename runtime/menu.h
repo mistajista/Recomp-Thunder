@@ -11,6 +11,8 @@ enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_SHOOT, A_JUMP, A_COIN, A_START, A_COUNT 
 
 typedef struct {
     int widescreen, square_pixels, fullscreen;
+    int start_area;                          /* 1-10: where a new game begins */
+    int fence_fix;                           /* optional: no ledge jumps from behind fences */
     uint8_t dswa, dswb;                      /* DIP switches, active low, as the board reads them */
     SDL_Scancode key[A_COUNT][2];            /* two keys per action (0 = none) */
     int pad[A_COUNT][2];                     /* two gamepad buttons per action (PAD_NONE = none) */
@@ -24,7 +26,7 @@ void settings_save(void);
 void bindings_defaults(void);
 
 /* what the caller must do after a menu input */
-enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32 };
+enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128 };
 enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_CLEAR };
 
 void menu_open(void);

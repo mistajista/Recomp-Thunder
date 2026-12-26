@@ -14,6 +14,12 @@ The patched form is used when the named global switch is non-zero.
 # rt_ws_hook). Hook sites:
 WIDESCREEN = {
     'cpu1': {
+        # Optional (settings menu): a new game starts at any area. As the game finishes a new
+        # player's record (U = 5480 or 54A0; last field stored at 9CE7), set its story/area fields.
+        0x9CEA: ('rt_start_area', 'pre', 'rt_set_start_area(c);'),
+        0xB88E: ('rt_fence', 'pre', 'rt_fence_jump(c, 0x04);'),   # optional fence fix, see cpu2 below
+        0xBF8B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
+        0xCE1B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
         0xA62F: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xA62F);'),   # area start: after each row (BSR A63F)
         0xB1EF: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xB1EF);'),   # column scrolled in on the right (BSR B237)
         0xB228: ('rt_widescreen', 'pre', 'rt_ws_hook(c, 0xB228);'),   # column scrolled in on the left (BSR B237)
@@ -76,9 +82,19 @@ WIDESCREEN = {
         # characters only fire while on the screen (-16..304 px): include the 16:9 sides
         0x9A64: ('rt_widescreen', 'imm', (0xFF00, 0xFC00)),
         0x9A6A: ('rt_widescreen', 'imm', (0x1300, 0x1600)),
+        # Optional fix (settings menu, off by default): behind the fences in area 5 a character is
+        # on the back plane (object byte 5 = $40), where the balcony overhead is a floor but, unlike
+        # other back-plane floors, not a ceiling, so the high jump (state $28) goes up through it.
+        # With rt_fence on, a high jump chosen behind a fence becomes a hop on the spot (state $20)
+        # for the player, and walking on (state $04) for the enemies. Both CPUs run characters.
+        0x993B: ('rt_fence', 'pre', 'rt_fence_jump(c, 0x20);'),   # player: new state in B
+        0xB429: ('rt_fence', 'pre', 'rt_fence_jump(c, 0x04);'),   # enemies: new state in B
+        # Enemies looking up for a jump already refuse from floor tiles of class $23 / $2F (and then
+        # walk on without trying again): behind a fence, report such a tile.
+        0xBD0B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
     },
 }
-HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\n'}
+HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
 
 def patches_for(cpu):
     return WIDESCREEN.get(cpu, {})

@@ -35,7 +35,7 @@ static void input_log_open(void) {
     SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
     if (input_log) fclose(input_log);
     input_log = fopen(path, "w");
-    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\n", widescreen, settings.dswa, settings.dswb);   /* replays need the same mode and DIP switches */
+    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area);   /* replays need the same mode and DIP switches */
     last_logged = 0xFFFFFFFF;
 }
 static void run_frame_logged(uint32_t bits, float *audio) {
@@ -174,6 +174,8 @@ int main(int argc, char **argv) {
     if (audio) SDL_ResumeAudioStreamDevice(audio);
 
     machine_set_dips(settings.dswa, settings.dswb);
+    machine_set_fence_fix(settings.fence_fix);
+    machine_set_start_area(settings.start_area);
     machine_set_widescreen(widescreen); machine_reset();
     if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
     input_log_open();
@@ -291,6 +293,14 @@ int main(int argc, char **argv) {
         if (pending_menu) {   /* act on what the menu (or a hotkey) changed */
             int r = pending_menu; pending_menu = 0;
             if (r & M_QUIT) running = false;
+            if (r & M_START) {
+                machine_set_start_area(settings.start_area);
+                if (input_log) { fprintf(input_log, "S %ld %d\n", machine_frame_count(), settings.start_area); fflush(input_log); }
+            }
+            if (r & M_FENCE) {
+                machine_set_fence_fix(settings.fence_fix);
+                if (input_log) { fprintf(input_log, "F %ld %d\n", machine_frame_count(), settings.fence_fix); fflush(input_log); }
+            }
             if (r & M_DIPS) {
                 machine_set_dips(settings.dswa, settings.dswb);
                 if (input_log) { fprintf(input_log, "D %ld %02X %02X\n", machine_frame_count(), settings.dswa, settings.dswb); fflush(input_log); }

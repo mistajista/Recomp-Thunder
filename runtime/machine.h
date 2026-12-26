@@ -34,5 +34,7 @@ const char *machine_error(void);
 long machine_frame_count(void);
 /* widescreen game-logic patches; takes full effect from the next reset */
 void machine_set_widescreen(int on);
+void machine_set_start_area(int area);  /* 1-10: where a new game begins */
+void machine_set_fence_fix(int on);   /* no ledge jumps from behind fences (changes gameplay, takes effect at once) */
 int machine_widescreen(void);
 #endif

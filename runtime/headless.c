@@ -28,6 +28,7 @@ int main(int argc, char **argv) {
     if (getenv("LAYERS")) debug_layer_mask = (int)strtol(getenv("LAYERS"), 0, 16);
     if (getenv("NOSPR")) debug_sprites = 0;
     if (getenv("SNDLOG")) snd_log = fopen(getenv("SNDLOG"), "w");
+    if (getenv("FENCE")) machine_set_fence_fix(atoi(getenv("FENCE")));
     if (getenv("WATCH")) sscanf(getenv("WATCH"), "%x-%x", &watch_lo, &watch_hi);
     if (getenv("VREADLOG")) vread_log = fopen(getenv("VREADLOG"), "w");
     if (getenv("CMDLOG")) cmd_log = fopen(getenv("CMDLOG"), "w");
@@ -39,12 +40,18 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]), every = argc > 3 ? atol(argv[3]) : 0;
     long script_frame[4096]; uint32_t script_bits[4096]; int nscript = 0, si = 0;
     long dip_frame[64]; uint8_t dip_a[64], dip_b[64]; int ndip = 0, di = 0;
+    long start_frame[64]; int start_val[64], nstart = 0, sti = 0;
+    long fence_frame[64]; int fence_val[64], nfence = 0, fi = 0;
     if (argc > 4) {
         FILE *s = fopen(argv[4], "r");
         char line[128];
         while (s && nscript < 4096 && fgets(line, sizeof line, s)) {
             int w;
-            if (sscanf(line, "W %d", &w) == 1) { machine_set_widescreen(w); machine_reset(); continue; }   /* recorded widescreen state */
+            if (sscanf(line, "W %d", &w) == 1) { machine_set_widescreen(w); machine_reset(); continue; }
+            { long sf; int sv; if (sscanf(line, "S %ld %d", &sf, &sv) == 2) { if (nstart < 64) { start_frame[nstart] = sf; start_val[nstart++] = sv; } continue; }
+              if (sscanf(line, "S %d", &sv) == 1) { machine_set_start_area(sv); continue; } }
+            { long ff; int fv; if (sscanf(line, "F %ld %d", &ff, &fv) == 2) { if (nfence < 64) { fence_frame[nfence] = ff; fence_val[nfence++] = fv; } continue; }
+              if (sscanf(line, "F %d", &fv) == 1) { machine_set_fence_fix(fv); continue; } }   /* recorded widescreen state */
             { long df; unsigned da, db;
               if (sscanf(line, "D %ld %x %x", &df, &da, &db) == 3) { if (ndip < 64) { dip_frame[ndip] = df; dip_a[ndip] = (uint8_t)da; dip_b[ndip++] = (uint8_t)db; } continue; }
               if (sscanf(line, "D %x %x", &da, &db) == 2) { machine_set_dips((uint8_t)da, (uint8_t)db); continue; } }   /* recorded DIP switches */
@@ -64,6 +71,8 @@ int main(int argc, char **argv) {
         }
         while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
         while (di < ndip && dip_frame[di] <= f) { machine_set_dips(dip_a[di], dip_b[di]); di++; }
+        while (sti < nstart && start_frame[sti] <= f) { machine_set_start_area(start_val[sti]); sti++; }
+        while (fi < nfence && fence_frame[fi] <= f) { machine_set_fence_fix(fence_val[fi]); fi++; }
         machine_run_frame(buf);
         if (getenv("RAMRANGE")) { long a0, a1; if (sscanf(getenv("RAMRANGE"), "%ld-%ld", &a0, &a1) == 2 && f >= a0 && f <= a1) { char n[64]; snprintf(n, sizeof n, "ram_%05ld.bin", f); machine_dump_ram(n); } }
         if (getenv("RAMDUMP") && f == atol(getenv("RAMDUMP"))) { machine_dump_ram("ram.bin"); machine_dump_vram("vram.bin"); }
