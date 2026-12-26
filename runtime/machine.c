@@ -63,6 +63,7 @@ static int64_t frame_start;
 static char err[256];
 int rt_start_area;   /* optional: 0 = area 1 (untouched), 1-9 = new games start at area 2-10 */
 int rt_fence;        /* optional fix: no ledge jumps from behind fences (tools/patches.py) */
+static int no_slowdown;   /* optional: extra CPU time for frames whose work isn't finished (see overtime) */
 int rt_widescreen;   /* draw extra background columns for widescreen (see tools/patches.py); change only before a reset */
 
 /* snapshot of the video state at vblank */
@@ -429,10 +430,29 @@ static void take_snapshot(void) {
     if (getenv("SCROLLLOG")) fprintf(stderr, "S %ld st=%d x0=%03X,%03X x1=%03X,%03X y0=%02X,%02X tb=%d\n", frame, shared[0x1602], snap.xscroll0[0], snap.xscroll0[1], snap.xscroll1[0], snap.xscroll1[1], snap.yscroll0[0], snap.yscroll0[1], tilebank);
 }
 
+/* The game does each frame's work inside the vblank interrupt; with a lot on screen the real
+   CPUs don't finish before the next one, which is then lost: the game runs at half speed. With
+   no_slowdown on, unfinished work gets extra CPU time just before the next interrupt, during which
+   the machine's clock stands still. Frames that finish in time run exactly as before. Long jobs
+   (drawing a new level takes many frames) use up the allowance and then carry on as normal. */
+static void overtime(int64_t now) {
+    static int stuck;
+    if (!cpu1.irq_line && !cpu2.irq_line) { stuck = 0; return; }
+    if (stuck || shared[0x1602] != 6) return;
+    for (int n = 0; n < CYCLES_PER_FRAME * 3 / SLICE; n++) {
+        if (!cpu1.irq_line && !cpu2.irq_line) return;
+        /* a CPU that has finished waits; the other's clock is put back by the time it is given */
+        if (cpu1.irq_line) { cpu1.cyc -= SLICE; cpu1.budget = now; cpu1_run(&cpu1); }
+        if (cpu2.irq_line) { cpu2.cyc -= SLICE; cpu2.budget = now; cpu2_run(&cpu2); }
+    }
+    stuck = 1;
+}
+
 void machine_run_frame(float *audio) {
     if (err[0]) { if (audio) memset(audio, 0, sizeof(float) * AUDIO_SAMPLES_PER_FRAME); return; }
     for (int t = 0; t < CYCLES_PER_FRAME; t += SLICE) {
         if (t <= VBLANK_AT && t + SLICE > VBLANK_AT) {
+            if (no_slowdown) overtime(frame_start + t);
             cpu1.irq_line = 1; cpu2.irq_line = 1; mcu.irq1_line = 1;
             take_snapshot();
             if (copy_sprites) {   /* sprite chip buffers its list at vblank (MAME copy_sprites) */
@@ -500,6 +520,7 @@ void rt_set_start_area(M6809 *c) {    /* two stories of five areas; the area num
     p[4] = (uint8_t)(n % 5); p[5] = n == 9 ? 0x10 : (uint8_t)(n + 1);
     p[16] = (uint8_t)(n + 1);         /* which scene the screen after this area shows */
 }
+void machine_set_no_slowdown(int on) { no_slowdown = on ? 1 : 0; }
 void machine_set_start_area(int area) { rt_start_area = area >= 1 && area <= 10 ? area - 1 : 0; }
 void machine_set_fence_fix(int on) { rt_fence = on ? 1 : 0; }
 int machine_widescreen(void) { return rt_widescreen; }

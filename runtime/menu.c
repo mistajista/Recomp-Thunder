@@ -53,7 +53,7 @@ void bindings_defaults(void) {
     memcpy(settings.key, k, sizeof k); memcpy(settings.pad, p, sizeof p);
 }
 void settings_defaults(void) {
-    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1;
+    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1;
     settings.dswa = 0xFF; settings.dswb = 0xFF;
     bindings_defaults();
 }
@@ -119,6 +119,7 @@ void settings_load(void) {
         if (!strcmp(name, "widescreen")) settings.widescreen = atoi(val) != 0;
         else if (!strcmp(name, "square_pixels")) settings.square_pixels = atoi(val) != 0;
         else if (!strcmp(name, "fullscreen")) settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(name, "no_slowdown")) settings.no_slowdown = atoi(val) != 0;
         else if (!strcmp(name, "start_area")) { int n = atoi(val); settings.start_area = n >= 1 && n <= 10 ? n : 1; }
         else if (!strcmp(name, "fence_fix")) settings.fence_fix = atoi(val) != 0;
         else if (!strcmp(name, "dip_a")) settings.dswa = (uint8_t)strtol(val, NULL, 16);
@@ -138,6 +139,7 @@ void settings_save(void) {
     FILE *f = fopen(p, "w"); if (!f) return;
     fprintf(f, "# Rolling Thunder settings (also changed from the in-game menu: Esc / F1, or Start + Select)\n");
     fprintf(f, "widescreen=%d\nsquare_pixels=%d\nfullscreen=%d\n", settings.widescreen, settings.square_pixels, settings.fullscreen);
+    fprintf(f, "# 1 = full speed in busy scenes, 0 = slows down like the arcade board\nno_slowdown=%d\n", settings.no_slowdown);
     fprintf(f, "# area a new game starts at: 1-5 = story 1, 6-10 = story 2\nstart_area=%d\n", settings.start_area);
     fprintf(f, "# 1 = characters behind a fence can't jump up to the ledge above (not arcade behaviour)\nfence_fix=%d\n", settings.fence_fix);
     fprintf(f, "# DIP switches as the board reads them (hex, active low)\ndip_a=%02X\ndip_b=%02X\n", settings.dswa, settings.dswb);
@@ -151,7 +153,7 @@ void settings_save(void) {
 
 /* ---------------- the menu ---------------- */
 enum { PAGE_MAIN, PAGE_CONTROLS };
-enum { I_SCREEN, I_PIXELS, I_FULL, I_START, I_FENCE, I_DIP0, I_CONTROLS = I_DIP0 + NDIPS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { I_SCREEN, I_PIXELS, I_FULL, I_SPEED, I_START, I_FENCE, I_DIP0, I_CONTROLS = I_DIP0 + NDIPS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
 static const char *note;
@@ -164,6 +166,7 @@ static int main_change(int dir) {
     if (sel == I_SCREEN) { settings.widescreen = !settings.widescreen; return M_WIDESCREEN; }
     if (sel == I_PIXELS) { settings.square_pixels = !settings.square_pixels; return 0; }
     if (sel == I_FULL) { settings.fullscreen = !settings.fullscreen; return M_FULLSCREEN; }
+    if (sel == I_SPEED) { settings.no_slowdown = !settings.no_slowdown; note = "WORKS STRAIGHT AWAY"; return M_SPEED; }
     if (sel == I_START) { settings.start_area = (settings.start_area - 1 + (dir < 0 ? 9 : 1)) % 10 + 1; note = "APPLIES FROM THE NEXT GAME"; return M_START; }
     if (sel == I_FENCE) { settings.fence_fix = !settings.fence_fix; note = "WORKS STRAIGHT AWAY"; return M_FENCE; }
     if (sel >= I_DIP0 && sel < I_DIP0 + NDIPS) {
@@ -209,7 +212,7 @@ int menu_nav(int nav) {
         case NAV_BACK: page = PAGE_MAIN; sel = I_CONTROLS; break;
         }
     }
-    if (r & (M_CLOSE | M_RESET | M_WIDESCREEN | M_FULLSCREEN | M_DIPS | M_FENCE | M_START)) settings_save();
+    if (r & (M_CLOSE | M_RESET | M_WIDESCREEN | M_FULLSCREEN | M_DIPS | M_FENCE | M_START | M_SPEED)) settings_save();
     if (page == PAGE_CONTROLS || nav == NAV_OK) settings_save();
     return r;
 }
@@ -245,7 +248,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
         uint32_t c = fb[i];
         fb[i] = 0xFF000000u | ((c >> 18 & 0x3F) << 16) | ((c >> 10 & 0x3F) << 8) | (c >> 2 & 0x3F);
     }
-    const int cols = 34, pw = cols * 8 + 12, ph = 217;
+    const int cols = 34, pw = cols * 8 + 12, ph = 222;
     int px = (w - pw) / 2, py = (h - ph) / 2;
     for (int y = py; y < py + ph; y++) for (int x = px; x < px + pw; x++) {
         int edge = y == py || y == py + ph - 1 || x == px || x == px + pw - 1;
@@ -256,14 +259,16 @@ void menu_draw(uint32_t *fb, int w, int h) {
     if (page == PAGE_MAIN) {
         text(fb, w, h, 12, 0, "SETTINGS", CYAN, x0, y0);
         int row = 2;
+        y0 -= 7;
         for (int i = 0; i < I_MAIN_N; i++) {
-            if (i == I_START) y0 += 5;                 /* small gaps between the groups */
-            if (i == I_CONTROLS) y0 += 5;
+            if (i == I_SPEED) y0 += 4;                 /* small gaps between the groups */
+            if (i == I_CONTROLS) y0 += 4;
             const char *lab = "", *val = "";
             switch (i) {
             case I_SCREEN: lab = "SCREEN"; val = settings.widescreen ? "16:9 WIDE" : "4:3 ORIGINAL"; break;
             case I_PIXELS: lab = "PIXEL SHAPE"; val = settings.square_pixels ? "SQUARE" : "ARCADE"; break;
             case I_FULL: lab = "FULLSCREEN"; val = settings.fullscreen ? "ON" : "OFF"; break;
+            case I_SPEED: lab = "BUSY SCENES"; val = settings.no_slowdown ? "FULL SPEED" : "ARCADE SLOWDOWN"; break;
             case I_START: lab = "START AREA"; SDL_snprintf(buf, sizeof buf, "%d - STORY %d", settings.start_area, settings.start_area > 5 ? 2 : 1); val = buf; break;
             case I_FENCE: lab = "JUMPS BEHIND FENCES"; val = settings.fence_fix ? "BLOCKED" : "ARCADE"; break;
             case I_CONTROLS: lab = "CONTROLS"; break;
@@ -279,7 +284,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             row++;
         }
         const char *foot = note ? note : sel == I_SCREEN ? "THIS RESTARTS THE GAME" : "LEFT/RIGHT CHANGES  OK SELECTS";
-        y0 = py + 5;
+        y0 = py + 9;
         text(fb, w, h, (cols - (int)strlen(foot)) / 2, 22, foot, GREY, x0, y0);
     } else {
         text(fb, w, h, 12, 0, "CONTROLS", CYAN, x0, y0);

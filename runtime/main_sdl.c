@@ -35,7 +35,7 @@ static void input_log_open(void) {
     SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
     if (input_log) fclose(input_log);
     input_log = fopen(path, "w");
-    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area);   /* replays need the same mode and DIP switches */
+    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, settings.no_slowdown);   /* replays need the same mode and DIP switches */
     last_logged = 0xFFFFFFFF;
 }
 static void run_frame_logged(uint32_t bits, float *audio) {
@@ -176,6 +176,7 @@ int main(int argc, char **argv) {
     machine_set_dips(settings.dswa, settings.dswb);
     machine_set_fence_fix(settings.fence_fix);
     machine_set_start_area(settings.start_area);
+    machine_set_no_slowdown(settings.no_slowdown);
     machine_set_widescreen(widescreen); machine_reset();
     if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
     input_log_open();
@@ -293,6 +294,10 @@ int main(int argc, char **argv) {
         if (pending_menu) {   /* act on what the menu (or a hotkey) changed */
             int r = pending_menu; pending_menu = 0;
             if (r & M_QUIT) running = false;
+            if (r & M_SPEED) {
+                machine_set_no_slowdown(settings.no_slowdown);
+                if (input_log) { fprintf(input_log, "O %ld %d\n", machine_frame_count(), settings.no_slowdown); fflush(input_log); }
+            }
             if (r & M_START) {
                 machine_set_start_area(settings.start_area);
                 if (input_log) { fprintf(input_log, "S %ld %d\n", machine_frame_count(), settings.start_area); fflush(input_log); }

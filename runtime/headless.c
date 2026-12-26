@@ -40,6 +40,7 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]), every = argc > 3 ? atol(argv[3]) : 0;
     long script_frame[4096]; uint32_t script_bits[4096]; int nscript = 0, si = 0;
     long dip_frame[64]; uint8_t dip_a[64], dip_b[64]; int ndip = 0, di = 0;
+    long over_frame[64]; int over_val[64], nover = 0, oi = 0;
     long start_frame[64]; int start_val[64], nstart = 0, sti = 0;
     long fence_frame[64]; int fence_val[64], nfence = 0, fi = 0;
     if (argc > 4) {
@@ -48,6 +49,8 @@ int main(int argc, char **argv) {
         while (s && nscript < 4096 && fgets(line, sizeof line, s)) {
             int w;
             if (sscanf(line, "W %d", &w) == 1) { machine_set_widescreen(w); machine_reset(); continue; }
+            { long of; int ov; if (sscanf(line, "O %ld %d", &of, &ov) == 2) { if (nover < 64) { over_frame[nover] = of; over_val[nover++] = ov; } continue; }
+              if (sscanf(line, "O %d", &ov) == 1) { machine_set_no_slowdown(ov); continue; } }
             { long sf; int sv; if (sscanf(line, "S %ld %d", &sf, &sv) == 2) { if (nstart < 64) { start_frame[nstart] = sf; start_val[nstart++] = sv; } continue; }
               if (sscanf(line, "S %d", &sv) == 1) { machine_set_start_area(sv); continue; } }
             { long ff; int fv; if (sscanf(line, "F %ld %d", &ff, &fv) == 2) { if (nfence < 64) { fence_frame[nfence] = ff; fence_val[nfence++] = fv; } continue; }
@@ -71,6 +74,7 @@ int main(int argc, char **argv) {
         }
         while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
         while (di < ndip && dip_frame[di] <= f) { machine_set_dips(dip_a[di], dip_b[di]); di++; }
+        while (oi < nover && over_frame[oi] <= f) { machine_set_no_slowdown(over_val[oi]); oi++; }
         while (sti < nstart && start_frame[sti] <= f) { machine_set_start_area(start_val[sti]); sti++; }
         while (fi < nfence && fence_frame[fi] <= f) { machine_set_fence_fix(fence_val[fi]); fi++; }
         machine_run_frame(buf);
