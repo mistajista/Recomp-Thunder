@@ -481,9 +481,9 @@ void machine_render_wide(uint32_t *rgb, int width) {
 const char *machine_error(void) { return err[0] ? err : NULL; }
 long machine_frame_count(void) { return frame; }
 void machine_set_widescreen(int on) { rt_widescreen = on ? 1 : 0; }
-/* Is the character at X on the back plane, behind a wire fence, with a balcony overhead?
+/* Is the character at X on the back plane, behind a wire fence or prison bars, with a balcony overhead?
    (tile addresses worked out as the game does in sub_9324; the fence is a checkerboard of tiles
-   0051/0151 on chip 0 layer 1, the balcony floor is tile 64-67 on chip 1 layer 0) */
+   0051/0151 on chip 0 layer 1, the bars are upright tiles C1..EB with attribute D6 there, the balcony floor is tile 64-67 on chip 1 layer 0) */
 static int behind_fence(const uint8_t *o) {
     if ((o[5] & 0xC0) != 0x40) return 0;
     const uint8_t *u = &shared[0x13E0], *v0 = rt_widescreen ? dvram0 : vram0, *v1 = rt_widescreen ? dvram1 : vram1;
@@ -492,11 +492,13 @@ static int behind_fence(const uint8_t *o) {
     #define TILE(v, dx, dy) (&(v)[((((0x1D - (cy + (dy))) & 0xFF) * 0x80 + base) & 0xF80) + (((cx + (dx)) * 2 + u[5]) & 0x7E)])
     int fence = 0, ledge = 0;
     for (int dx = -4; dx <= 4 && !fence; dx++) {          /* +-4 columns: also in the gaps of the fence */
-        fence = 1;
+        int wire = 1, bars = 1;
         for (int dy = 3; dy <= 5; dy++) {
             const uint8_t *t = TILE(v0 + 0x1000, dx, dy), *n = TILE(v0 + 0x1000, dx, dy + 1);
-            if (t[1] != 0x51 || n[1] != 0x51 || t[0] > 1 || n[0] != (t[0] ^ 1)) fence = 0;
+            if (t[1] != 0x51 || n[1] != 0x51 || t[0] > 1 || n[0] != (t[0] ^ 1)) wire = 0;
+            if (t[1] != 0xD6 || !memchr("\xC1\xC3\xC9\xCB\xE3\xE6\xE9\xEB", t[0], 8)) bars = 0;
         }
+        fence = wire || bars;
     }
     for (int dy = 4; dy <= 14 && fence && !ledge; dy++) { const uint8_t *t = TILE(v1, 0, dy); ledge = (t[1] & 3) == 3 && (t[0] >> 2) == 0x19; }
     #undef TILE
