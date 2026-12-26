@@ -190,8 +190,17 @@ static void build_margin_map(const VideoState *v) {
             int sh = redge_full ? MARGIN : VIDEO_W + MARGIN - e; if (sh < 0) sh = 0; if (sh > MARGIN) sh = MARGIN;
             if (redge_plain)                                             /* plain wall: just carry it on */
                 for (int x = 0; x < OW; x++) { int v_ = (x - MARGIN) - e; if (v_ >= 0) xsrc[x] = (int16_t)(e - 8 + (v_ & 7)); }
-            else if (redge_tex)                                          /* rock: a copy of the 48 px beside it */
-                for (int x = 0; x < OW; x++) { int v_ = (x - MARGIN) - e; if (v_ >= 0 && v_ < 48) xsrc[x] = (int16_t)(e - 48 + v_); }
+            else if (redge_tex) {                                        /* rock: 48 px of rock from further back that joins on seamlessly */
+                /* (copying the 48 px right beside the edge doubles any pillar standing at the end) */
+                int last = TCOL(e - 8), best = 48, bestn = -1;
+                for (int off = 96; off <= 280 && e - off - 8 >= -MARGIN; off += 8) {
+                    int c = TCOL(e - off - 8), n = 0;               /* column before the block vs the last real column */
+                    for (int r = 0; r < 32; r++) { int a = 2 * (r * 64 + last), b = 2 * (r * 64 + c);
+                        n += v->vram0[a] == v->vram0[b] && v->vram0[a + 1] == v->vram0[b + 1]; }
+                    if (n > bestn) { bestn = n; best = off; }
+                }
+                for (int x = 0; x < OW; x++) { int v_ = (x - MARGIN) - e; if (v_ >= 0 && v_ < 48) xsrc[x] = (int16_t)(e - best + v_); }
+            }
             else for (int x = 0; x < OW; x++) {
                 int v = (x - MARGIN) - e;
                 if (v >= sh) continue;                                        /* beyond: stays void */
@@ -274,7 +283,7 @@ static void draw_sprites(const VideoState *v, uint32_t *out) {
                 int px = (((sx + xx) & 0x1FF) - VIS_X0);
                 /* 9-bit sprite x wraps at 512: map into a window centred on the original screen */
                 if (px < -MARGIN - 64) px += 512; else if (px >= 512 - MARGIN - 64) px -= 512;
-                if ((use_rowmap || pillar) && (px < 0 || px >= VIDEO_W)) continue;   /* title room: characters as on the original screen */
+                if (pillar && (px < 0 || px >= VIDEO_W)) continue;   /* pillarboxed screens: characters as on the original screen */
                 px += MARGIN; if (px < 0 || px >= OW) continue;
                 int gx = tx + (flipx ? sizex - 1 - xx : xx);
                 int off = ((gy >> 4) * 256) + ((gx >> 4) * 128) + (gy & 15) * 8 + ((gx & 15) >> 1);

@@ -125,8 +125,10 @@ static uint8_t rd2(M6809 *c, uint16_t a) {
     if (a < 0x1800) return shared[a];
     if (a < 0x2000) return ws_active ? dspriteram[a - 0x1800] : spriteram[a - 0x1800];   /* shadow list: read what it wrote */
     if (a >= 0x2000 && a < 0x6000 && vread_log) fprintf(vread_log, "%ld 2 %04X %04X\n", frame, a - 0x2000, cpu2.ipc);
-    if (a < 0x4000) return vram0[a - 0x2000];
-    if (a < 0x6000) return vram1[a - 0x4000];
+    /* widescreen: characters look up floors and ledges in the tilemap (sub_9302); read the copy
+       that also holds the extra columns drawn for the 16:9 sides (identical inside the game's own window) */
+    if (a < 0x4000) return rt_widescreen ? dvram0[a - 0x2000] : vram0[a - 0x2000];
+    if (a < 0x6000) return rt_widescreen ? dvram1[a - 0x4000] : vram1[a - 0x4000];
     if (a < 0x8000) return rom2[bank2 * 0x2000 + (a - 0x6000)];
     return rom2[a];
 }
@@ -199,7 +201,7 @@ static void bad6301(M6301 *c) {
    aimed at extra columns just outside that window (WS_EXTRA on each side). The copy's cycles
    are not counted and everything it touches except those tiles is restored, so the game's
    own behaviour and timing are exactly those of the original. */
-#define WS_EXTRA 6                       /* columns added on the left (48 px) */
+#define WS_EXTRA 8                       /* columns added on the left (48 px, plus 16 so characters just outside can find the floor) */
 #define WS_EXTRA_R 10                    /* on the right: 48 px plus look-ahead to spot a level's end early */
 static int ws_stop;
 static void ws_bad(M6809 *c) { ws_stop = 1; c->halted = 1; }

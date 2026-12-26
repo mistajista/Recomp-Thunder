@@ -77,6 +77,10 @@ int main(int argc, char **argv) {
             if (getenv("DEBUG_PRI")) { printf("=== frame %ld\n", f); machine_debug_dump(); }
             int W = getenv("WIDTH") ? atoi(getenv("WIDTH")) : VIDEO_W;
             machine_render_wide(rgb, W);
+            if (getenv("IMGHASH")) { uint32_t h = 2166136261u; for (int i = 0; i < W * VIDEO_H; i++) h = (h ^ rgb[i]) * 16777619u; printf("I %ld %08X\n", f, h); }
+            long slo = 0, shi = 1L << 40;   /* SAVERANGE=lo-hi: render every frame but only save these */
+            if (getenv("SAVERANGE")) sscanf(getenv("SAVERANGE"), "%ld-%ld", &slo, &shi);
+            if (f < slo || f > shi) continue;
             char n[64]; snprintf(n, sizeof n, "frame_%05ld.ppm", f);
             FILE *o = fopen(n, "wb"); fprintf(o, "P6\n%d %d\n255\n", W, VIDEO_H);
             for (int i = 0; i < W * VIDEO_H; i++) { uint8_t p[3] = {rgb[i] >> 16, rgb[i] >> 8, rgb[i]}; fwrite(p, 1, 3, o); }

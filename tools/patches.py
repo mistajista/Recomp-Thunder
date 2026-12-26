@@ -38,6 +38,44 @@ WIDESCREEN = {
         # x < -16 px (sub_D410); widen to the 16:9 edges (336 / -64) so they cross the whole view.
         0xD42B: ('rt_widescreen', 'imm', (0x1200, 0x1500)),
         0xD416: ('rt_widescreen', 'imm', (0xFF00, 0xFC00)),
+        # Gameplay change (widescreen only): characters (the 0430 table) are hidden and frozen more
+        # than 48 px outside the 288 px screen and deleted more than 112 px outside it; in 16:9 the
+        # hiding line is the picture edge itself, so characters vanished at the edge and were deleted
+        # (and replaced by new ones) just past it. Both lines move out by the 48 px the view grew.
+        0x866A: ('rt_widescreen', 'imm', (0x1500, 0x1800)),   # hide/freeze line
+        0x8670: ('rt_widescreen', 'imm', (0xFD00, 0xFA80)),   # hide/freeze line (left: -88 px, inside the extra floor columns)
+        0xB2E2: ('rt_widescreen', 'imm', (0x1500, 0x1800)),   # hide/freeze line
+        0xB2E8: ('rt_widescreen', 'imm', (0xFD00, 0xFA80)),   # hide/freeze line (left: -88 px, inside the extra floor columns)
+        0xB32D: ('rt_widescreen', 'imm', (0xFD00, 0xFA80)),   # hide/freeze line (left: -88 px, inside the extra floor columns)
+        0xB336: ('rt_widescreen', 'imm', (0x1500, 0x1800)),   # hide/freeze line
+        0xB352: ('rt_widescreen', 'imm', (0x1500, 0x1800)),   # hide/freeze line
+        0xB358: ('rt_widescreen', 'imm', (0xFD00, 0xFA80)),   # hide/freeze line (left: -88 px, inside the extra floor columns)
+        0xAE05: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xAE1A: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xAE45: ('rt_widescreen', 'imm', (0xF900, 0xF600)),   # delete line
+        0xAE5A: ('rt_widescreen', 'imm', (0xF900, 0xF600)),   # delete line
+        0xAECD: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xAEEA: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xAF1D: ('rt_widescreen', 'imm', (0xF900, 0xF600)),   # delete line
+        0xAF3A: ('rt_widescreen', 'imm', (0xF900, 0xF600)),   # delete line
+        0xAFAD: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xAFCA: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xAFFD: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        0xB01A: ('rt_widescreen', 'imm', (0x1900, 0x1C00)),   # delete line
+        # characters walking (sub_9497) are deleted once they pass 32 px outside the 4:3 screen:
+        # 32 px outside the 16:9 picture instead (title and between-area screens use this too)
+        0x949D: ('rt_widescreen', 'imm', (0x1400, 0x1700)),
+        0x9511: ('rt_widescreen', 'imm', (0xFE00, 0xFB00)),
+        # characters knocked back when shot are removed when they pass the screen edge (+32 px)
+        0xBF70: ('rt_widescreen', 'imm', (0x1400, 0x1700)),
+        0xBF95: ('rt_widescreen', 'imm', (0xFE00, 0xFB00)),
+        0xBFCC: ('rt_widescreen', 'imm', (0x1400, 0x1700)),
+        0xBFF5: ('rt_widescreen', 'imm', (0xFE00, 0xFB00)),
+        0xC06C: ('rt_widescreen', 'imm', (0x1200, 0x1500)),
+        0xC096: ('rt_widescreen', 'imm', (0xFE00, 0xFB00)),
+        # characters only fire while on the screen (-16..304 px): include the 16:9 sides
+        0x9A64: ('rt_widescreen', 'imm', (0xFF00, 0xFC00)),
+        0x9A6A: ('rt_widescreen', 'imm', (0x1300, 0x1600)),
     },
 }
 HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\n'}

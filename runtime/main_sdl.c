@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
     }
     SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_SetWindowMinimumSize(win, 288, 216);
+    SDL_HideCursor();   /* no mouse pointer over the game (it reappears outside the window) */
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, WIDE_W, VIDEO_H);
     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
 
