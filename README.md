@@ -69,7 +69,8 @@ $CXX -o RollingThunder.exe main_sdl.o menu.o crt.o launcher.o romset.o app.o mac
 The launcher asks for your ROMs when the game starts: a folder, or a zip such as MAME's `rthunder.zip`.
 Chips are recognised by their contents, so file names don't matter; it must be revision 3. The place is
 remembered, and a `roms` folder or `rthunder.zip` next to the executable is found by itself. A path given
-as the first argument skips the launcher. The launcher's picture is our own (`tools/launcher_art.py`).
+as the first argument skips the launcher. The launcher's picture and
+the icon are our own (`tools/launcher_art.py`).
 
 `runtime/headless.c` builds the same machine without a window for testing: it writes
 frames and audio and can replay an `input_log.txt`.

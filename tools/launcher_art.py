@@ -1,6 +1,6 @@
-"""Draws runtime/launcher_art.png, the launcher's backdrop: grey flares and red shoes on a red sunburst.
+"""Draws runtime/launcher_art.png, the launcher's backdrop, and runtime/app.ico: grey flares and red shoes on a red sunburst.
 Everything is drawn here from shapes. Needs cairosvg and Pillow (only to change the picture, not to build).
-usage: python3 tools/launcher_art.py runtime/launcher_art.png"""
+usage: python3 tools/launcher_art.py runtime/launcher_art.png runtime/app.ico"""
 import sys, io, math, cairosvg
 from PIL import Image
 W, H, K = 680, 372, 3                       # launcher size at 100% scaling, and how much finer to draw
@@ -42,9 +42,19 @@ shadow = "<ellipse cx='390' cy='580' rx='112' ry='11' fill='#7a1408' opacity='.5
 
 cx, cy, step = 522, 118, math.pi / 18
 rays = ''.join(f"<path d='M{cx},{cy} L{cx+900*math.cos(i*step)},{cy+900*math.sin(i*step)} L{cx+900*math.cos((i+.5)*step)},{cy+900*math.sin((i+.5)*step)} Z' fill='#e4502a'/>" for i in range(36))
-svg = f"""<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {W} {H}' width='{W*K}' height='{H*K}'>
-<clipPath id='cl'><path d='{L}'/></clipPath><clipPath id='cr'><path d='{R}'/></clipPath>
-<rect width='{W}' height='{H}' fill='#d8351f'/>{rays}
-<g transform='matrix(.6,0,0,.6,213,-24)'>{shadow}{lshoe}{rshoe}{left}{right}</g>
-<path d='M0,0 H405 L340,{H} H0 Z' fill='{BLACK}'/><path d='M405,0 h10 L350,{H} h-10 Z' fill='#f4c430'/></svg>"""
-Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode()))).convert('RGB').quantize(128, dither=Image.Dither.NONE).save(sys.argv[1], optimize=True)
+scene = f"""<clipPath id='cl'><path d='{L}'/></clipPath><clipPath id='cr'><path d='{R}'/></clipPath>
+<rect x='-900' y='-900' width='2700' height='2700' fill='#d8351f'/>{rays}
+<g transform='matrix(.6,0,0,.6,213,-24)'>{shadow}{lshoe}{rshoe}{left}{right}</g>"""
+panel = f"<path d='M0,0 H405 L340,{H} H0 Z' fill='{BLACK}'/><path d='M405,0 h10 L350,{H} h-10 Z' fill='#f4c430'/>"
+def render(x, y, w, h, px, extra=''):
+    svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='{x} {y} {w} {h}' width='{px}' height='{px * h // w}'>{scene}{extra}</svg>"
+    return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode()))).convert('RGB')
+render(0, 0, W, H, W * K, panel).quantize(128, dither=Image.Dither.NONE).save(sys.argv[1], optimize=True)
+
+if len(sys.argv) > 2:                       # the icon: both legs when there is room, one flare and shoe when small, closer still when tiny
+    def icon(n):
+        box = (374, 68, 300, 300) if n >= 64 else (522, 213, 154, 154) if n > 32 else (550, 252, 122, 122)
+        return render(*box, n * 8).resize((n, n), Image.LANCZOS).convert('RGBA')
+    sizes = [256, 128, 96, 64, 48, 40, 32, 24, 20, 16]
+    im = [icon(n) for n in sizes]
+    im[0].save(sys.argv[2], sizes=[(n, n) for n in sizes], append_images=im[1:])

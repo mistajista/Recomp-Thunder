@@ -52,6 +52,13 @@ void bindings_defaults(void) {
         {SDL_GAMEPAD_BUTTON_BACK, PAD_NONE}, {SDL_GAMEPAD_BUTTON_START, PAD_NONE} };
     memcpy(settings.key, k, sizeof k); memcpy(settings.pad, p, sizeof p);
 }
+/* back to how the arcade board plays and looks; leaves the controls, fullscreen, the launcher and the ROMs alone */
+static void arcade_defaults(void) {
+    settings.widescreen = 0; settings.square_pixels = 0; settings.crt = 0;
+    settings.no_slowdown = 0; settings.quick_controls = 0; settings.fence_fix = 0;
+    settings.start_area = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.free_roam = 0;
+    settings.dswa = 0xFF; settings.dswb = 0xFF;       /* factory switches, invincibility off */
+}
 void settings_defaults(void) {
     settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.launcher = 1; settings.rom_path[0] = 0; settings.quick_controls = 0; settings.free_roam = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;
@@ -166,13 +173,14 @@ void settings_save(void) {
 
 /* ---------------- the menu ---------------- */
 enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_ARCADE };
-enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_DEFAULTS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
 enum { D_BACK = NDIPS - 1, D_N };      /* arcade page: every switch but the last in the list (INVINCIBLE, on the main page) */
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
 static const char *note;
+static int sure;                             /* ARCADE DEFAULTS was pressed once */
 
-void menu_open(void) { open_ = 1; page = PAGE_MAIN; sel = 0; col = 0; capture = 0; note = NULL; }
+void menu_open(void) { open_ = 1; page = PAGE_MAIN; sel = 0; col = 0; capture = 0; note = NULL; sure = 0; }
 int menu_is_open(void) { return open_; }
 int menu_capturing(void) { return capture; }
 
@@ -196,6 +204,7 @@ static int main_change(int dir) {
 int menu_nav(int nav) {
     if (!open_) return 0;
     int r = 0;
+    if (sure && (nav != NAV_OK || page != PAGE_MAIN || sel != I_DEFAULTS)) { sure = 0; note = NULL; if (nav == NAV_BACK) return 0; }
     if (page == PAGE_MAIN) {
         switch (nav) {
         case NAV_UP: sel = (sel + I_MAIN_N - 1) % I_MAIN_N; break;
@@ -205,6 +214,11 @@ int menu_nav(int nav) {
         case NAV_OK:
             if (sel == I_CONTROLS) { page = PAGE_CONTROLS; sel = 0; col = 0; }
             else if (sel == I_ARCADE) { page = PAGE_ARCADE; sel = 0; note = NULL; }
+            else if (sel == I_DEFAULTS) {
+                if (!sure) { sure = 1; note = "THE GAME RESTARTS  OK CONFIRMS"; break; }
+                sure = 0; note = NULL; arcade_defaults(); settings_save(); open_ = 0;
+                r = M_ROAM | M_QUICK | M_AMMO | M_LIVES | M_SPEED | M_START | M_FENCE | M_DIPS | M_WIDESCREEN | M_CLOSE;
+            }
             else if (sel == I_RESET) { r = M_RESET | M_CLOSE; open_ = 0; }
             else if (sel == I_QUIT) r = M_QUIT;
             else if (sel == I_CLOSE) { r = M_CLOSE; open_ = 0; }
@@ -287,8 +301,8 @@ void menu_draw(uint32_t *fb, int w, int h) {
         text(fb, w, h, 12, 0, "SETTINGS", CYAN, x0, y0);
         int row = 2;
         for (int i = 0; i < I_MAIN_N; i++) {
-            if (i == I_SPEED || i == I_START) y0 += 6;                 /* small gaps between the groups */
-            if (i == I_ARCADE || i == I_CLOSE) y0 += 6;
+            if (i == I_SPEED || i == I_START) y0 += 4;                 /* small gaps between the groups */
+            if (i == I_ARCADE || i == I_CLOSE) y0 += 4;
             const char *lab = "", *val = "";
             switch (i) {
             case I_SCREEN: lab = "SCREEN"; val = settings.widescreen ? "16:9 WIDE" : "4:3 ORIGINAL"; break;
@@ -306,6 +320,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             case I_ARCADE: lab = "ARCADE SWITCHES"; break;
             case I_CONTROLS: lab = "CONTROLS"; break;
             case I_LAUNCH: lab = "LAUNCHER AT START"; val = settings.launcher ? "ON" : "OFF"; break;
+            case I_DEFAULTS: lab = "ARCADE DEFAULTS"; val = sure ? "SURE?" : ""; break;
             case I_RESET: lab = "RESET GAME"; break;
             case I_QUIT: lab = "QUIT"; break;
             case I_CLOSE: lab = "BACK TO GAME"; break;
@@ -317,7 +332,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             rtext(fb, w, h, cols, row, val, i == sel ? YELLOW : GREY, x0, y0);
             row++;
         }
-        const char *foot = note ? note : sel == I_SCREEN ? "THIS RESTARTS THE GAME" : "LEFT/RIGHT CHANGES  OK SELECTS";
+        const char *foot = note ? note : sel == I_SCREEN ? "THIS RESTARTS THE GAME" : sel == I_DEFAULTS ? "UNDO ALL CHANGES EXCEPT CONTROLS" : "LEFT/RIGHT CHANGES  OK SELECTS";
         y0 = py + 14;
         text(fb, w, h, (cols - (int)strlen(foot)) / 2, 22, foot, GREY, x0, y0);
     } else if (page == PAGE_ARCADE) {

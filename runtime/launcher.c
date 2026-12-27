@@ -229,7 +229,8 @@ bool launcher_run(void) {
     INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_STANDARD_CLASSES }; InitCommonControlsEx(&ic);
     panel = CreateSolidBrush(DARK); cream = CreateSolidBrush(CREAM); load_poster();
     WNDCLASSEXW wc = { sizeof wc }; wc.lpfnWndProc = proc; wc.hInstance = in; wc.lpszClassName = L"RTLauncher";
-    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hIcon = LoadIconW(in, MAKEINTRESOURCEW(1));
+    wc.hIconSm = (HICON)LoadImageW(in, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     RegisterClassExW(&wc);
     win = CreateWindowExW(0, L"RTLauncher", L"Rolling Thunder", STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, NULL, NULL, in, NULL);
     if (!win) return false;
