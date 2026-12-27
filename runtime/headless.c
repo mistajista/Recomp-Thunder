@@ -40,7 +40,9 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]), every = argc > 3 ? atol(argv[3]) : 0;
     long script_frame[4096]; uint32_t script_bits[4096]; int nscript = 0, si = 0;
     long dip_frame[64]; uint8_t dip_a[64], dip_b[64]; int ndip = 0, di = 0;
+    long roam_frame[64]; int roam_val[64], nroam = 0, vi = 0;
     long quick_frame[64]; int quick_val[64], nquick = 0, qi = 0;
+    long ammo_frame[64]; int ammo_val[64], nammo = 0, bi = 0;
     long lives_frame[64]; int lives_val[64], nlives = 0, li = 0;
     long over_frame[64]; int over_val[64], nover = 0, oi = 0;
     long start_frame[64]; int start_val[64], nstart = 0, sti = 0;
@@ -51,8 +53,12 @@ int main(int argc, char **argv) {
         while (s && nscript < 4096 && fgets(line, sizeof line, s)) {
             int w;
             if (sscanf(line, "W %d", &w) == 1) { machine_set_widescreen(w); machine_reset(); continue; }
+            { long vf; int vv; if (sscanf(line, "V %ld %d", &vf, &vv) == 2) { if (nroam < 64) { roam_frame[nroam] = vf; roam_val[nroam++] = vv; } continue; }
+              if (sscanf(line, "V %d", &vv) == 1) { machine_set_free_roam(vv); continue; } }
             { long jf; int jv; if (sscanf(line, "J %ld %d", &jf, &jv) == 2) { if (nquick < 64) { quick_frame[nquick] = jf; quick_val[nquick++] = jv; } continue; }
               if (sscanf(line, "J %d", &jv) == 1) { machine_set_quick_controls(jv); continue; } }
+            { long bf; int bv; if (sscanf(line, "B %ld %d", &bf, &bv) == 2) { if (nammo < 64) { ammo_frame[nammo] = bf; ammo_val[nammo++] = bv; } continue; }
+              if (sscanf(line, "B %d", &bv) == 1) { machine_set_infinite_ammo(bv); continue; } }
             { long lf; int lv; if (sscanf(line, "L %ld %d", &lf, &lv) == 2) { if (nlives < 64) { lives_frame[nlives] = lf; lives_val[nlives++] = lv; } continue; }
               if (sscanf(line, "L %d", &lv) == 1) { machine_set_infinite_lives(lv); continue; } }
             { long of; int ov; if (sscanf(line, "O %ld %d", &of, &ov) == 2) { if (nover < 64) { over_frame[nover] = of; over_val[nover++] = ov; } continue; }
@@ -80,7 +86,9 @@ int main(int argc, char **argv) {
         }
         while (si < nscript && script_frame[si] <= f) machine_set_inputs(script_bits[si++]);
         while (di < ndip && dip_frame[di] <= f) { machine_set_dips(dip_a[di], dip_b[di]); di++; }
+        while (vi < nroam && roam_frame[vi] <= f) { machine_set_free_roam(roam_val[vi]); vi++; }
         while (qi < nquick && quick_frame[qi] <= f) { machine_set_quick_controls(quick_val[qi]); qi++; }
+        while (bi < nammo && ammo_frame[bi] <= f) { machine_set_infinite_ammo(ammo_val[bi]); bi++; }
         while (li < nlives && lives_frame[li] <= f) { machine_set_infinite_lives(lives_val[li]); li++; }
         while (oi < nover && over_frame[oi] <= f) { machine_set_no_slowdown(over_val[oi]); oi++; }
         while (sti < nstart && start_frame[sti] <= f) { machine_set_start_area(start_val[sti]); sti++; }

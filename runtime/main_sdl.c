@@ -35,7 +35,7 @@ static void input_log_open(void) {
     SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
     if (input_log) fclose(input_log);
     input_log = fopen(path, "w");
-    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\nL %d\nJ %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, settings.no_slowdown, settings.infinite_lives, settings.quick_controls);   /* replays need the same mode and DIP switches */
+    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\nL %d\nJ %d\nV %d\nB %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, settings.no_slowdown, settings.infinite_lives, settings.quick_controls, settings.free_roam, settings.infinite_ammo);   /* replays need the same mode and DIP switches */
     last_logged = 0xFFFFFFFF;
 }
 static void run_frame_logged(uint32_t bits, float *audio) {
@@ -178,6 +178,7 @@ int main(int argc, char **argv) {
     machine_set_start_area(settings.start_area);
     machine_set_no_slowdown(settings.no_slowdown);
     machine_set_infinite_lives(settings.infinite_lives);
+    machine_set_infinite_ammo(settings.infinite_ammo);
     machine_set_quick_controls(settings.quick_controls);
     machine_set_widescreen(widescreen); machine_reset();
     if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
@@ -298,9 +299,17 @@ int main(int argc, char **argv) {
         if (pending_menu) {   /* act on what the menu (or a hotkey) changed */
             int r = pending_menu; pending_menu = 0;
             if (r & M_QUIT) running = false;
+            if (r & M_ROAM) {
+                machine_set_free_roam(settings.free_roam);
+                if (input_log) { fprintf(input_log, "V %ld %d\n", machine_frame_count(), settings.free_roam); fflush(input_log); }
+            }
             if (r & M_QUICK) {
                 machine_set_quick_controls(settings.quick_controls);
                 if (input_log) { fprintf(input_log, "J %ld %d\n", machine_frame_count(), settings.quick_controls); fflush(input_log); }
+            }
+            if (r & M_AMMO) {
+                machine_set_infinite_ammo(settings.infinite_ammo);
+                if (input_log) { fprintf(input_log, "B %ld %d\n", machine_frame_count(), settings.infinite_ammo); fflush(input_log); }
             }
             if (r & M_LIVES) {
                 machine_set_infinite_lives(settings.infinite_lives);

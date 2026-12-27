@@ -35,7 +35,9 @@ const char *machine_error(void);
 long machine_frame_count(void);
 /* widescreen game-logic patches; takes full effect from the next reset */
 void machine_set_widescreen(int on);
+void machine_set_free_roam(int on);  /* float through the levels, ignoring everything */
 void machine_set_quick_controls(int on);  /* controls act 2 frames sooner; jumps still count just past a ledge */
+void machine_set_infinite_ammo(int on);  /* shooting uses up no bullets, pistol or machine gun */
 void machine_set_infinite_lives(int on);  /* dying no longer uses up a life */
 void machine_set_no_slowdown(int on);  /* keep full speed when the arcade board would have slowed down */
 void machine_set_start_area(int area);  /* 1-10: where a new game begins */

@@ -62,6 +62,8 @@ static long frame;
 static int64_t frame_start;
 static char err[256];
 int rt_infinite_lives;
+int rt_infinite_ammo;
+int rt_fly, rt_fly_on, rt_fly_moving;   /* optional: free roam (see rt_fly_move) */
 int rt_quick;        /* optional: quicker controls and a little grace at ledges */
 static uint32_t raw_inputs;
 int rt_start_area;   /* optional: 0 = area 1 (untouched), 1-9 = new games start at area 2-10 */
@@ -411,6 +413,63 @@ void rt_quick_input(M6809 *c) {        /* X = 4276 (player 1's controls) or 426A
     for (int i = 0; i < 12; i++) c->wr(c, (uint16_t)(c->x + i), rec[i]);
 }
 void rt_quick_input_end(M6809 *c) { for (int i = 0; i < 12; i++) c->wr(c, (uint16_t)(c->x + i), quick_saved[i]); }
+/* ---- free roam: float through the levels to look at them ---- */
+void rt_fly_hold(M6809 *c) {           /* start of the player's turn: keep him alive and standing */
+    uint8_t *o = &shared[0x410];
+    rt_fly_on = c == &cpu2 && !ws_active && shared[0x1602] == 6 && shared[0x1604] == 8 && o[0] != 0xFF
+        && (o[1] & 0xFC) != 0x9C && (o[7] & 0xFC) != 0x9C;          /* 9C: walking out of the level */
+    if (!rt_fly_on) return;
+    o[0] &= 0x7F; o[1] = o[7] = (uint8_t)((o[1] & 3) == 2 ? 2 : 1);     /* standing */
+    o[-2] = 0x6E; o[-1] = 0x70;                                         /* the picture for it */
+    shared[0x16C1] = 0x40; shared[0x1614] = shared[0x1615] = 0;         /* full health, none being lost */
+    if (shared[0x1611] == 0 && shared[0x1612] < 0x60) shared[0x1612] = 0x60;   /* clock */
+}
+static void fly_call(M6809 *c, uint16_t pc) {      /* run one of the game's routines to its end, for real */
+    M6809 k = *c;
+    k.s = (uint16_t)(c->s - 2); wr2(&k, k.s, 0); wr2(&k, (uint16_t)(k.s + 1), 0);
+    k.pc = pc; k.irq_line = k.firq_line = 0; k.cc |= CC_I | CC_F; k.halted = 0; k.bad_pc = ws_bad; k.cyc = 0; k.budget = 200000;
+    ws_stop = 0; rt_fly_moving = 1; cpu2_run(&k); rt_fly_moving = 0;
+    if (!(ws_stop && k.pc == 0) && !err[0]) snprintf(err, sizeof err, "free roam: movement routine %04X did not return (pc %04X)", pc, k.pc);
+}
+static void fly_step(M6809 *c, uint8_t *o, int vx, int vy) {
+    o[-14] = o[-13] = 0;                                    /* no gravity while roaming */
+    o[-10] = (uint8_t)(vx >> 8); o[-9] = (uint8_t)vx; o[-8] = (uint8_t)(vy >> 8); o[-7] = (uint8_t)vy;
+    if (vx) fly_call(c, 0x8E05);
+    if (vy) {
+        /* going down: the camera follows if the level goes on below; otherwise stay out of the pit
+           under the screen (the game would call that a fatal fall) */
+        int y = (int16_t)(o[-4] << 8 | o[-3]), low = vy < 0 && y < -vy + 0x10;
+        if (low) { o[-4] = (uint8_t)((y - vy) >> 8); o[-3] = (uint8_t)(y - vy); }
+        fly_call(c, 0x9076);
+        if (low) { o[-4] = (uint8_t)(y >> 8); o[-3] = (uint8_t)y; }
+    }
+}
+void rt_fly_move(M6809 *c) {
+    uint32_t in = raw_inputs | raw_inputs >> 6;
+    int fast = (in & IN_P1_SHOOT) ? 0x70 : 0x30;            /* 1/16 pixel per frame */
+    int vx = (in & IN_P1_RIGHT ? fast : 0) - (in & IN_P1_LEFT ? fast : 0), vy = (in & IN_P1_UP ? fast : 0) - (in & IN_P1_DOWN ? fast : 0);
+    uint8_t *o = &shared[0x410];
+    uint8_t g0 = o[-14], g1 = o[-13];
+    /* Steering against the end of a section: the way on is up or down a shaft, and only opens once
+       the camera is level with it. Follow the shaft (down first, then up) until it does. */
+    static int slide = -1, flips;
+    if (vx) {
+        int cam = shared[0x1680] << 8 | shared[0x1681], px = o[-6] << 8 | o[-5];
+        fly_step(c, o, vx, 0);
+        if ((shared[0x1680] << 8 | shared[0x1681]) != cam || (o[-6] << 8 | o[-5]) != px) { slide = -1; flips = 0; }
+        else if (!vy && flips < 2) {
+            int camy = shared[0x1682] << 8 | shared[0x1683], py = o[-4] << 8 | o[-3];
+            fly_step(c, o, 0, slide * fast);
+            if ((shared[0x1682] << 8 | shared[0x1683]) == camy && (o[-4] << 8 | o[-3]) == py) { slide = -slide; flips++; }
+        }
+    } else { slide = -1; flips = 0; }
+    if (vy) fly_step(c, o, 0, vy);
+    o[-10] = o[-9] = o[-8] = o[-7] = 0; o[-14] = g0; o[-13] = g1;
+}
+void machine_set_free_roam(int on) {
+    if (rt_fly_on && !on) shared[0x417] = 0x31;             /* hand him back to the game falling (state 30) */
+    rt_fly = on ? 1 : 0; rt_fly_on = 0;
+}
 #define LEDGE_GRACE 4                  /* frames */
 int rt_ledge_grace(M6809 *c) {
     static long first, last;
@@ -581,6 +640,10 @@ void rt_set_start_area(M6809 *c) {    /* two stories of five areas; the area num
 void rt_give_life(void) {              /* lives left (16C0) is BCD; the next life takes one off again */
     uint8_t *n = &shared[0x16C0];
     if (*n < 0x99) *n = (uint8_t)((*n & 15) == 9 ? *n + 7 : *n + 1);
+}
+void machine_set_infinite_ammo(int on) {
+    rt_infinite_ammo = on ? 1 : 0;
+    if (on && shared[0x1602] == 6 && !shared[0x16CA] && !shared[0x16CB]) shared[0x16CB] = 0x50;   /* already out: a full pistol */
 }
 void machine_set_infinite_lives(int on) { rt_infinite_lives = on ? 1 : 0; }
 void machine_set_no_slowdown(int on) { no_slowdown = on ? 1 : 0; }

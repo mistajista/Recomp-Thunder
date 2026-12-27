@@ -97,6 +97,22 @@ WIDESCREEN = {
         # characters only fire while on the screen (-16..304 px): include the 16:9 sides
         0x9A64: ('rt_widescreen', 'imm', (0xFF00, 0xFC00)),
         0x9A6A: ('rt_widescreen', 'imm', (0x1300, 0x1600)),
+        # Optional (settings menu): infinite bullets. A shot adds 9999 (BCD, so minus one) to the
+        # pistol (16CA) or machine-gun (16CC) count; add nothing instead.
+        0xA318: ('rt_infinite_ammo', 'imm', (0x9999, 0x0000)),
+        0xA688: ('rt_infinite_ammo', 'imm', (0x9999, 0x0000)),
+        # Optional (settings menu): free roam, for looking round the levels. The player's own state
+        # routine is skipped and rt_fly_move moves him with the game's movement and camera code
+        # (8E05 across, 9076 up/down); while that runs, walls and floors answer "nothing here".
+        0x98A0: ('rt_fly', 'pre', 'rt_fly_hold(c);'),
+        0x98C6: ('rt_fly_on', 'c', 'c->pc = 0x98C8; rt_fly_move(c);'),
+        0x9929: ('rt_fly_on', 'pre', '(void)op_ld8(c, 0);'),       # level exit: no need to stand on the ground
+        0x8ECE: ('rt_fly_moving', 'c', 'c->b = op_and(c, 0, 0x01);'),
+        0x8EEA: ('rt_fly_moving', 'c', 'c->b = op_and(c, 0, 0x01);'),
+        0x8FF8: ('rt_fly_moving', 'c', 'c->b = op_and(c, 0, 0x01);'),
+        0x9014: ('rt_fly_moving', 'c', 'c->b = op_and(c, 0, 0x01);'),
+        0x92B3: ('rt_fly_moving', 'c', '(void)op_and(c, 0, 0x06);'),
+        0x92E8: ('rt_fly_moving', 'c', '(void)op_and(c, 0, 0x06);'),
         # Quick controls: "no floor here" (state $30, fall) while the player runs: let him run on for
         # a few frames first, so that a jump pressed right at a ledge still counts.
         0x9A8D: ('rt_quick', 'c', 'c->b = op_ld8(c, rt_ledge_grace(c) ? 0 : 0x30);'),
@@ -112,7 +128,7 @@ WIDESCREEN = {
         0xBD0B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
     },
 }
-HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c); void rt_give_life(void); void rt_quick_input(M6809 *c); void rt_quick_input_end(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nint rt_ledge_grace(M6809 *c);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
+HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c); void rt_give_life(void); void rt_quick_input(M6809 *c); void rt_quick_input_end(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nint rt_ledge_grace(M6809 *c); extern int rt_fly_on, rt_fly_moving; void rt_fly_hold(M6809 *c); void rt_fly_move(M6809 *c);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
 
 def patches_for(cpu):
     return WIDESCREEN.get(cpu, {})

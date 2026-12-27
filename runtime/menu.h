@@ -12,7 +12,9 @@ enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_SHOOT, A_JUMP, A_COIN, A_START, A_COUNT 
 typedef struct {
     int widescreen, square_pixels, fullscreen;
     int no_slowdown;                         /* keep full speed in busy scenes */
+    int free_roam;                           /* float through the levels (not saved: always starts off) */
     int quick_controls;                      /* controls act sooner, ledges are forgiving */
+    int infinite_ammo;                       /* shooting uses up no bullets */
     int infinite_lives;                      /* dying doesn't use up a life */
     int start_area;                          /* 1-10: where a new game begins */
     int fence_fix;                           /* optional: no ledge jumps from behind fences */
@@ -29,7 +31,7 @@ void settings_save(void);
 void bindings_defaults(void);
 
 /* what the caller must do after a menu input */
-enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_SPEED = 256, M_LIVES = 512, M_QUICK = 1024 };
+enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_SPEED = 256, M_LIVES = 512, M_QUICK = 1024, M_ROAM = 2048, M_AMMO = 4096 };
 enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_CLEAR };
 
 void menu_open(void);
