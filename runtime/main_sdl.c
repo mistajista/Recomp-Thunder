@@ -10,6 +10,7 @@
  *   P             pause            F3  reset            F11 or Alt+Enter  fullscreen
  *   F4            arcade pixel shape / square pixels
  *   F5            widescreen 16:9 on/off (restarts the game)
+ *   F6            CRT filter: off / scanlines / arcade monitor / curved monitor
  *   F12           save a screenshot (screenshots folder next to the program)
  */
 #include <SDL3/SDL.h>
@@ -18,6 +19,7 @@
 #include <string.h>
 #include "machine.h"
 #include "menu.h"
+#include "crt.h"
 #include "video.h"
 
 #define TITLE "Rolling Thunder"
@@ -214,6 +216,7 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&ev)) {
             switch (ev.type) {
             case SDL_EVENT_QUIT: running = false; break;
+            case SDL_EVENT_RENDER_TARGETS_RESET: case SDL_EVENT_RENDER_DEVICE_RESET: crt_reset(); break;
             case SDL_EVENT_GAMEPAD_ADDED: open_pad(ev.gdevice.which); break;
             case SDL_EVENT_GAMEPAD_REMOVED: close_pad(ev.gdevice.which); break;
             case SDL_EVENT_KEY_DOWN:
@@ -243,6 +246,7 @@ int main(int argc, char **argv) {
                 else if (ev.key.scancode == SDL_SCANCODE_F3) pending_menu |= M_RESET;
                 else if (ev.key.scancode == SDL_SCANCODE_F4) { settings.square_pixels = !settings.square_pixels; settings_save(); }
                 else if (ev.key.scancode == SDL_SCANCODE_F5) { widescreen = !widescreen; pending_menu |= M_WIDESCREEN; settings_save(); }
+                else if (ev.key.scancode == SDL_SCANCODE_F6) { settings.crt = (settings.crt + 1) % 4; settings_save(); }
                 else if (ev.key.scancode == SDL_SCANCODE_F12) {
                     /* save the game's own frame, enlarged 2x, as a BMP */
                     char dir[1024], path[1200];
@@ -410,6 +414,7 @@ int main(int argc, char **argv) {
         }
 
         int vw = widescreen ? WIDE_W : VIDEO_W;
+        bool fresh = redraw || menu_is_open();
         if (redraw || menu_is_open()) {     /* on a 120 Hz screen each game frame is shown twice: draw it once */
             int two = machine_render_halves(fb, fb2, vw);
             menu_draw(fb, vw, VIDEO_H);
@@ -428,7 +433,7 @@ int main(int argc, char **argv) {
         if (dh > wh) { dh = (float)wh; dw = dh * aspect; }
         SDL_FRect dst = { (ww - dw) / 2, (wh - dh) / 2, dw, dh };
         SDL_FRect srcf = { 0, 0, (float)vw * 2, (float)VIDEO_H };
-        SDL_RenderTexture(ren, tex, &srcf, &dst);
+        if (!crt_draw(ren, fbx, vw * 2, VIDEO_H, dst, settings.crt, fresh)) SDL_RenderTexture(ren, tex, &srcf, &dst);
         SDL_RenderPresent(ren);
         {   /* measure the real refresh interval (ignores outliers such as window drags) */
             Uint64 t = SDL_GetTicksNS();

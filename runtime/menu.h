@@ -14,6 +14,7 @@ typedef struct {
     int no_slowdown;                         /* keep full speed in busy scenes */
     int free_roam;                           /* float through the levels (not saved: always starts off) */
     int quick_controls;                      /* controls act sooner, ledges are forgiving */
+    int crt;                                 /* CRT filter: 0 off, 1 scanlines, 2 arcade monitor, 3 curved monitor */
     int infinite_ammo;                       /* shooting uses up no bullets */
     int infinite_lives;                      /* dying doesn't use up a life */
     int start_area;                          /* 1-10: where a new game begins */

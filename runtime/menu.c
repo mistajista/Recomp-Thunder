@@ -53,7 +53,7 @@ void bindings_defaults(void) {
     memcpy(settings.key, k, sizeof k); memcpy(settings.pad, p, sizeof p);
 }
 void settings_defaults(void) {
-    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.quick_controls = 0; settings.free_roam = 0;
+    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.quick_controls = 0; settings.free_roam = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;
     bindings_defaults();
 }
@@ -120,6 +120,7 @@ void settings_load(void) {
         else if (!strcmp(name, "square_pixels")) settings.square_pixels = atoi(val) != 0;
         else if (!strcmp(name, "fullscreen")) settings.fullscreen = atoi(val) != 0;
         else if (!strcmp(name, "quick_controls")) settings.quick_controls = atoi(val) != 0;
+        else if (!strcmp(name, "crt_filter")) { settings.crt = atoi(val); if (settings.crt < 0 || settings.crt > 3) settings.crt = 0; }
         else if (!strcmp(name, "infinite_ammo")) settings.infinite_ammo = atoi(val) != 0;
         else if (!strcmp(name, "infinite_lives")) settings.infinite_lives = atoi(val) != 0;
         else if (!strcmp(name, "no_slowdown")) settings.no_slowdown = atoi(val) != 0;
@@ -144,6 +145,7 @@ void settings_save(void) {
     fprintf(f, "widescreen=%d\nsquare_pixels=%d\nfullscreen=%d\n", settings.widescreen, settings.square_pixels, settings.fullscreen);
     fprintf(f, "# 1 = full speed in busy scenes, 0 = slows down like the arcade board\nno_slowdown=%d\n", settings.no_slowdown);
     fprintf(f, "# 1 = controls act sooner and jumps still count just past a ledge, 0 = as the arcade board\nquick_controls=%d\n", settings.quick_controls);
+    fprintf(f, "# CRT filter: 0 = off, 1 = scanlines, 2 = arcade monitor, 3 = curved monitor\ncrt_filter=%d\n", settings.crt);
     fprintf(f, "# 1 = shooting uses up no bullets\ninfinite_ammo=%d\n", settings.infinite_ammo);
     fprintf(f, "# 1 = dying doesn't use up a life\ninfinite_lives=%d\n", settings.infinite_lives);
     fprintf(f, "# area a new game starts at: 1-5 = story 1, 6-10 = story 2\nstart_area=%d\n", settings.start_area);
@@ -159,7 +161,7 @@ void settings_save(void) {
 
 /* ---------------- the menu ---------------- */
 enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_ARCADE };
-enum { I_SCREEN, I_PIXELS, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
 enum { D_BACK = NDIPS - 1, D_N };      /* arcade page: every switch but the last in the list (INVINCIBLE, on the main page) */
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
@@ -171,7 +173,8 @@ int menu_capturing(void) { return capture; }
 
 static int main_change(int dir) {
     if (sel == I_SCREEN) { settings.widescreen = !settings.widescreen; return M_WIDESCREEN; }
-    if (sel == I_PIXELS) { settings.square_pixels = !settings.square_pixels; return 0; }
+    if (sel == I_PIXELS) { settings.square_pixels = !settings.square_pixels; settings_save(); return 0; }
+    if (sel == I_CRT) { settings.crt = (settings.crt + (dir < 0 ? 3 : 1)) % 4; settings_save(); return 0; }
     if (sel == I_FULL) { settings.fullscreen = !settings.fullscreen; return M_FULLSCREEN; }
     if (sel == I_SPEED) { settings.no_slowdown = !settings.no_slowdown; note = "WORKS STRAIGHT AWAY"; return M_SPEED; }
     if (sel == I_START) { settings.start_area = (settings.start_area - 1 + (dir < 0 ? 9 : 1)) % 10 + 1; note = "APPLIES FROM THE NEXT GAME"; return M_START; }
@@ -284,6 +287,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             switch (i) {
             case I_SCREEN: lab = "SCREEN"; val = settings.widescreen ? "16:9 WIDE" : "4:3 ORIGINAL"; break;
             case I_PIXELS: lab = "PIXEL SHAPE"; val = settings.square_pixels ? "SQUARE" : "ARCADE"; break;
+            case I_CRT: { static const char *const n[] = { "OFF", "SCANLINES", "ARCADE MONITOR", "CURVED MONITOR" }; lab = "CRT FILTER"; val = n[settings.crt]; break; }
             case I_FULL: lab = "FULLSCREEN"; val = settings.fullscreen ? "ON" : "OFF"; break;
             case I_SPEED: lab = "BUSY SCENES"; val = settings.no_slowdown ? "FULL SPEED" : "ARCADE SLOWDOWN"; break;
             case I_START: lab = "START AREA"; SDL_snprintf(buf, sizeof buf, "%d - STORY %d", settings.start_area, settings.start_area > 5 ? 2 : 1); val = buf; break;

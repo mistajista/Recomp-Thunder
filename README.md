@@ -72,7 +72,7 @@ frames and audio and can replay an `input_log.txt`.
 ## Controls
 
 Arrows move · Z / Left Ctrl shoot · X / Left Alt jump · 5 coin · 1/2 start · P pause · F3 reset ·
-F4 4:3 / square pixels · F11 fullscreen · F12 screenshot · Esc quit. Gamepads are supported.
+F4 4:3 / square pixels · F11 fullscreen · F6 CRT filter · F12 screenshot · Esc quit. Gamepads are supported.
 
 ## Credits and licences
 
