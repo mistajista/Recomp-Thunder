@@ -59,9 +59,9 @@ CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++
 SDL=<SDL3>/x86_64-w64-mingw32 Y=<ymfm>/src
 $CC -O1 -Iruntime -c build/cpu1_rec.c build/cpu2_rec.c build/mcu_rec.c   # large; ~1 min each
 $CC -O2 -Iruntime -c runtime/machine.c runtime/video.c
-$CC -O2 -Iruntime -I$SDL/include -c runtime/main_sdl.c
+$CC -O2 -Iruntime -I$SDL/include -c runtime/main_sdl.c runtime/menu.c runtime/crt.c
 $CXX -O2 -std=c++17 -I$Y -Iruntime -c runtime/sound.cpp $Y/ymfm_opm.cpp
-$CXX -o RollingThunder.exe main_sdl.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
+$CXX -o RollingThunder.exe main_sdl.o menu.o crt.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
      -L$SDL/lib -lSDL3 -mwindows -static-libgcc -static-libstdc++
 ```
 
@@ -72,7 +72,7 @@ frames and audio and can replay an `input_log.txt`.
 ## Controls
 
 Arrows move · Z / Left Ctrl shoot · X / Left Alt jump · 5 coin · 1/2 start · P pause · F3 reset ·
-F4 4:3 / square pixels · F11 fullscreen · F6 CRT filter · F12 screenshot · Esc quit. Gamepads are supported.
+F4 arcade / square pixels · F5 16:9 / 4:3 · F11 fullscreen · F6 CRT filter · F12 screenshot · Esc or F1 settings menu. Gamepads are supported.
 
 ## Credits and licences
 
