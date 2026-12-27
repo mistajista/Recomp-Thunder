@@ -58,15 +58,20 @@ Windows build, cross-compiled with MinGW-w64 (SDL3 MinGW dev package):
 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++
 SDL=<SDL3>/x86_64-w64-mingw32 Y=<ymfm>/src
 $CC -O1 -Iruntime -c build/cpu1_rec.c build/cpu2_rec.c build/mcu_rec.c   # large; ~1 min each
-$CC -O2 -Iruntime -c runtime/machine.c runtime/video.c
-$CC -O2 -Iruntime -I$SDL/include -c runtime/main_sdl.c runtime/menu.c runtime/crt.c
+$CC -O2 -Iruntime -c runtime/machine.c runtime/video.c runtime/romset.c
+$CC -O2 -Iruntime -I$SDL/include -c runtime/main_sdl.c runtime/menu.c runtime/crt.c runtime/launcher.c
+x86_64-w64-mingw32-windres -Iruntime runtime/app.rc app.o
 $CXX -O2 -std=c++17 -I$Y -Iruntime -c runtime/sound.cpp $Y/ymfm_opm.cpp
-$CXX -o RollingThunder.exe main_sdl.o menu.o crt.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
-     -L$SDL/lib -lSDL3 -mwindows -static-libgcc -static-libstdc++
+$CXX -o RollingThunder.exe main_sdl.o menu.o crt.o launcher.o romset.o app.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
+     -L$SDL/lib -lSDL3 -lole32 -luuid -lshell32 -lcomctl32 -lgdi32 -mwindows -static-libgcc -static-libstdc++
 ```
 
-Put the ROM files in a `roms` folder next to the executable (or pass the folder as the first
-argument). `runtime/headless.c` builds the same machine without a window for testing: it writes
+The launcher asks for your ROMs when the game starts: a folder, or a zip such as MAME's `rthunder.zip`.
+Chips are recognised by their contents, so file names don't matter; it must be revision 3. The place is
+remembered, and a `roms` folder or `rthunder.zip` next to the executable is found by itself. A path given
+as the first argument skips the launcher. The launcher's picture is our own (`tools/launcher_art.py`).
+
+`runtime/headless.c` builds the same machine without a window for testing: it writes
 frames and audio and can replay an `input_log.txt`.
 
 ## Controls

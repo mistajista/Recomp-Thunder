@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "machine.h"
+#include "romset.h"
 #include "sound.h"
 #include "cpu6809.h"
 /* the 6301 header reuses some helper names; rename them for this file */
@@ -351,18 +352,11 @@ void rt_ws_hook2(M6809 *c, int site) {
 }
 
 /* ---------------- ROM loading ---------------- */
-static const char *load(const char *dir, const char *name, uint8_t *dst, size_t n) {
-    static char msg[512];
-    char p[1024]; snprintf(p, sizeof p, "%s/%s", dir, name);
-    FILE *f = fopen(p, "rb");
-    if (!f) { snprintf(msg, sizeof msg, "Missing ROM file: %s", p); return msg; }
-    size_t got = fread(dst, 1, n, f); fclose(f);
-    if (got != n) { snprintf(msg, sizeof msg, "ROM file has the wrong size: %s (expected %u bytes)", p, (unsigned)n); return msg; }
-    return NULL;
-}
-#define LOAD(name, dst, n) do { const char *e_ = load(romdir, name, dst, n); if (e_) return e_; } while (0)
+#define LOAD(name, dst, n) do { const uint8_t *r_ = romset_get(name, n); if (!r_) return "Missing ROM file: " name; memcpy(dst, r_, n); } while (0)
 
-const char *machine_init(const char *romdir) {
+const char *machine_init(const char *rompath) {
+    static char msg[512];
+    if (!romset_open(rompath, msg, sizeof msg)) return msg;
     LOAD("rt3_1b.9c", rom1, 0x8000);
     LOAD("rt3_3.12d", rom2, 0x8000); LOAD("rt3_2b.12c", rom2 + 0x8000, 0x8000);
     LOAD("rt1_17.f1", banks1, 0x10000); LOAD("rt1_18.h1", banks1 + 0x10000, 0x10000);
@@ -373,10 +367,11 @@ const char *machine_init(const char *romdir) {
     LOAD("rt1_5.4r", gfx_t1a, 0x8000); LOAD("rt1_6.4s", gfx_t1b, 0x4000);
     {
         static const char *sn[8] = {"rt1_9.12h","rt1_10.12k","rt1_11.12l","rt1_12.12m","rt1_13.12p","rt1_14.12r","rt1_15.12t","rt1_16.12u"};
-        for (int k = 0; k < 8; k++) LOAD(sn[k], gfx_spr + k * 0x10000, 0x10000);
+        for (int k = 0; k < 8; k++) { const uint8_t *r = romset_get(sn[k], 0x10000); if (!r) return "Missing ROM file"; memcpy(gfx_spr + k * 0x10000, r, 0x10000); }
     }
     LOAD("rt1-1.3r", proms, 0x200); LOAD("rt1-2.3s", proms + 0x200, 0x200);
     LOAD("rt1-3.4v", proms + 0x400, 0x800); LOAD("rt1-4.5v", proms + 0xC00, 0x800); LOAD("rt1-5.6u", proms + 0x1400, 0x20);
+    romset_free();
     VideoRoms vr = { gfx_t0a, gfx_t0b, gfx_t1a, gfx_t1b, gfx_spr, proms, proms + 0x200, proms + 0x400, proms + 0xC00, proms + 0x1400 };
     video_init(&vr);
     sound_init(voice_rom, cus30);

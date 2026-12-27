@@ -20,6 +20,8 @@
 #include "machine.h"
 #include "menu.h"
 #include "crt.h"
+#include "launcher.h"
+#include "romset.h"
 #include "video.h"
 
 #define TITLE "Rolling Thunder"
@@ -147,22 +149,33 @@ int main(int argc, char **argv) {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1;
     }
-    /* ROM folder: first argument, otherwise "roms" next to the program */
-    char romdir[1024];
-    if (argc > 1) SDL_strlcpy(romdir, argv[1], sizeof romdir);
-    else SDL_snprintf(romdir, sizeof romdir, "%sroms", SDL_GetBasePath() ? SDL_GetBasePath() : "");
+    /* ROMs: a folder or a zip. First argument, else the remembered place, else "roms" or rthunder.zip next to the program */
     settings_load();
-    const char *e = machine_init(romdir);
+    const char *rompath = settings.rom_path, *e = NULL;
+    char msg[512];
+    if (argc > 1) rompath = argv[1];
+    else {
+        const char *base = SDL_GetBasePath() ? SDL_GetBasePath() : "";
+        bool found = romset_open(settings.rom_path, msg, sizeof msg);
+        for (int i = 0; i < 2 && !found; i++) {
+            char p[1024]; SDL_snprintf(p, sizeof p, "%s%s", base, i ? "rthunder.zip" : "roms");
+            if ((found = romset_open(p, msg, sizeof msg))) SDL_strlcpy(settings.rom_path, p, sizeof settings.rom_path);
+        }
+        if (settings.launcher || !found) { if (!launcher_run()) { SDL_Quit(); return 0; } }
+    }
+    e = machine_init(rompath);
     if (e) {
-        char msg[1400];
-        SDL_snprintf(msg, sizeof msg, "%s\n\nPut the Rolling Thunder ROM files (MAME set \"rthunder\") in a folder named "
-                     "\"roms\" next to this program, or pass the folder as the first argument.", e);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITLE, msg, NULL);
+        char full[1400];
+        SDL_snprintf(full, sizeof full, "%s\n\n%s", e, rompath);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITLE, full, NULL);
         return 1;
     }
 
     SDL_Window *win = NULL; SDL_Renderer *ren = NULL;
-    if (!SDL_CreateWindowAndRenderer(TITLE, 1280, 720, SDL_WINDOW_RESIZABLE, &win, &ren)) {
+    float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()); if (scale < 1) scale = 1;   /* same size to the eye at any scaling */
+    SDL_Rect room; int win_w = (int)(1280 * scale), win_h = (int)(720 * scale);
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &room) && (win_w > room.w || win_h > room.h - 40)) { win_w = 1280; win_h = 720; }
+    if (!SDL_CreateWindowAndRenderer(TITLE, win_w, win_h, SDL_WINDOW_RESIZABLE, &win, &ren)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITLE, SDL_GetError(), NULL); return 1;
     }
     SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);

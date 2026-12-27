@@ -10,6 +10,8 @@ enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_SHOOT, A_JUMP, A_COIN, A_START, A_COUNT 
 #define PAD_NONE -1
 
 typedef struct {
+    char rom_path[1024];                     /* the player's ROMs: a folder or a zip (UTF-8) */
+    int launcher;                            /* show the launcher window at the start */
     int widescreen, square_pixels, fullscreen;
     int no_slowdown;                         /* keep full speed in busy scenes */
     int free_roam;                           /* float through the levels (not saved: always starts off) */

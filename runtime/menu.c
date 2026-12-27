@@ -53,7 +53,7 @@ void bindings_defaults(void) {
     memcpy(settings.key, k, sizeof k); memcpy(settings.pad, p, sizeof p);
 }
 void settings_defaults(void) {
-    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.quick_controls = 0; settings.free_roam = 0;
+    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.launcher = 1; settings.rom_path[0] = 0; settings.quick_controls = 0; settings.free_roam = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;
     bindings_defaults();
 }
@@ -113,10 +113,12 @@ void settings_load(void) {
     settings_defaults();
     char p[1100]; path(p, sizeof p);
     FILE *f = fopen(p, "r"); if (!f) return;
-    char line[256], name[64], val[128];
+    char line[1200], name[64], val[1100];
     while (fgets(line, sizeof line, f)) {
-        if (line[0] == '#' || sscanf(line, " %63[^=]=%127[^\r\n]", name, val) != 2) continue;
-        if (!strcmp(name, "widescreen")) settings.widescreen = atoi(val) != 0;
+        if (line[0] == '#' || sscanf(line, " %63[^=]=%1099[^\r\n]", name, val) != 2) continue;
+        if (!strcmp(name, "rom_path")) SDL_strlcpy(settings.rom_path, val, sizeof settings.rom_path);
+        else if (!strcmp(name, "launcher")) settings.launcher = atoi(val) != 0;
+        else if (!strcmp(name, "widescreen")) settings.widescreen = atoi(val) != 0;
         else if (!strcmp(name, "square_pixels")) settings.square_pixels = atoi(val) != 0;
         else if (!strcmp(name, "fullscreen")) settings.fullscreen = atoi(val) != 0;
         else if (!strcmp(name, "quick_controls")) settings.quick_controls = atoi(val) != 0;
@@ -142,6 +144,9 @@ void settings_save(void) {
     char p[1100]; path(p, sizeof p);
     FILE *f = fopen(p, "w"); if (!f) return;
     fprintf(f, "# Rolling Thunder settings (also changed from the in-game menu: Esc / F1, or Start + Select)\n");
+    fprintf(f, "# where the ROMs are (a folder or a zip), and 1 = show the launcher first\n");
+    if (settings.rom_path[0]) fprintf(f, "rom_path=%s\n", settings.rom_path);
+    fprintf(f, "launcher=%d\n", settings.launcher);
     fprintf(f, "widescreen=%d\nsquare_pixels=%d\nfullscreen=%d\n", settings.widescreen, settings.square_pixels, settings.fullscreen);
     fprintf(f, "# 1 = full speed in busy scenes, 0 = slows down like the arcade board\nno_slowdown=%d\n", settings.no_slowdown);
     fprintf(f, "# 1 = controls act sooner and jumps still count just past a ledge, 0 = as the arcade board\nquick_controls=%d\n", settings.quick_controls);
@@ -161,7 +166,7 @@ void settings_save(void) {
 
 /* ---------------- the menu ---------------- */
 enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_ARCADE };
-enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
 enum { D_BACK = NDIPS - 1, D_N };      /* arcade page: every switch but the last in the list (INVINCIBLE, on the main page) */
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
@@ -175,6 +180,7 @@ static int main_change(int dir) {
     if (sel == I_SCREEN) { settings.widescreen = !settings.widescreen; return M_WIDESCREEN; }
     if (sel == I_PIXELS) { settings.square_pixels = !settings.square_pixels; settings_save(); return 0; }
     if (sel == I_CRT) { settings.crt = (settings.crt + (dir < 0 ? 3 : 1)) % 4; settings_save(); return 0; }
+    if (sel == I_LAUNCH) { settings.launcher = !settings.launcher; settings_save(); return 0; }
     if (sel == I_FULL) { settings.fullscreen = !settings.fullscreen; return M_FULLSCREEN; }
     if (sel == I_SPEED) { settings.no_slowdown = !settings.no_slowdown; note = "WORKS STRAIGHT AWAY"; return M_SPEED; }
     if (sel == I_START) { settings.start_area = (settings.start_area - 1 + (dir < 0 ? 9 : 1)) % 10 + 1; note = "APPLIES FROM THE NEXT GAME"; return M_START; }
@@ -299,6 +305,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             case I_ROAM: lab = "FREE ROAM"; val = settings.free_roam ? "ON" : "OFF"; break;
             case I_ARCADE: lab = "ARCADE SWITCHES"; break;
             case I_CONTROLS: lab = "CONTROLS"; break;
+            case I_LAUNCH: lab = "LAUNCHER AT START"; val = settings.launcher ? "ON" : "OFF"; break;
             case I_RESET: lab = "RESET GAME"; break;
             case I_QUIT: lab = "QUIT"; break;
             case I_CLOSE: lab = "BACK TO GAME"; break;

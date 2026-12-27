@@ -20,7 +20,7 @@ enum {
 };
 
 /* returns NULL on success, or a message naming the missing/bad ROM file */
-const char *machine_init(const char *romdir);
+const char *machine_init(const char *rompath);   /* a folder or a zip; returns an error message or NULL */
 void machine_reset(void);
 void machine_set_inputs(uint32_t bits);
 void machine_set_dips(uint8_t dswa, uint8_t dswb);
