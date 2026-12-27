@@ -16,6 +16,17 @@ WIDESCREEN = {
     'cpu1': {
         # Optional (settings menu): a new game starts at any area. As the game finishes a new
         # player's record (U = 5480 or 54A0; last field stored at 9CE7), set its story/area fields.
+        # Optional (settings menu): quick controls. The game's input decoder (82C1) reads the controls
+        # from a record the input chip fills in; by the time a press gets through it is 2 frames
+        # old. Put the controls as they are right now in that record while the decoder reads it.
+        0x82CA: ('rt_quick', 'pre', 'rt_quick_input(c);'),
+        0x82F9: ('rt_quick', 'pre', 'rt_quick_input_end(c);'),
+        0x8311: ('rt_quick', 'pre', 'rt_quick_input_end(c);'),
+        0x8319: ('rt_quick', 'pre', 'rt_quick_input_end(c);'),
+        0x8321: ('rt_quick', 'pre', 'rt_quick_input_end(c);'),
+        # Optional (settings menu): infinite lives. Runs after each death, before the game saves the
+        # player's record and checks for game over: give the life back.
+        0xA1B0: ('rt_infinite_lives', 'pre', 'rt_give_life();'),
         0x9CEA: ('rt_start_area', 'pre', 'rt_set_start_area(c);'),
         0xB88E: ('rt_fence', 'pre', 'rt_fence_jump(c, 0x04);'),   # optional fence fix, see cpu2 below
         0xBF8B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
@@ -86,6 +97,9 @@ WIDESCREEN = {
         # characters only fire while on the screen (-16..304 px): include the 16:9 sides
         0x9A64: ('rt_widescreen', 'imm', (0xFF00, 0xFC00)),
         0x9A6A: ('rt_widescreen', 'imm', (0x1300, 0x1600)),
+        # Quick controls: "no floor here" (state $30, fall) while the player runs: let him run on for
+        # a few frames first, so that a jump pressed right at a ledge still counts.
+        0x9A8D: ('rt_quick', 'c', 'c->b = op_ld8(c, rt_ledge_grace(c) ? 0 : 0x30);'),
         # Optional fix (settings menu, off by default): behind the fences in area 5 a character is
         # on the back plane (object byte 5 = $40), where the balcony overhead is a floor but, unlike
         # other back-plane floors, not a ceiling, so the high jump (state $28) goes up through it.
@@ -98,7 +112,7 @@ WIDESCREEN = {
         0xBD0B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
     },
 }
-HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
+HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c); void rt_give_life(void); void rt_quick_input(M6809 *c); void rt_quick_input_end(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nint rt_ledge_grace(M6809 *c);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
 
 def patches_for(cpu):
     return WIDESCREEN.get(cpu, {})

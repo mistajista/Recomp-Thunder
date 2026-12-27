@@ -20,10 +20,10 @@ static const Dip dips[] = {   /* reg 0 = switch A, 1 = switch B; values are the 
     { "BONUS LIFE",   1, 0x40, 2, {0x40, 0x00}, {"70000/200000", "100000/300000"} },
     { "CONTINUES",    1, 0x01, 2, {0x01, 0x00}, {"6", "3"} },
     { "LEVEL SELECT", 1, 0x08, 2, {0x08, 0x00}, {"NO", "YES"} },
-    { "INVINCIBLE",   0, 0x08, 2, {0x08, 0x00}, {"OFF", "ON"} },   /* hidden arcade switch: not on the test screen */
     { "DEMO SOUND",   0, 0x10, 2, {0x10, 0x00}, {"ON", "OFF"} },
     { "COIN 1",       0, 0x60, 4, {0x60, 0x40, 0x20, 0x00}, {"1 COIN 1 CREDIT", "1 COIN 3 CREDITS", "2 COINS 1 CREDIT", "3 COINS 1 CREDIT"} },
     { "COIN 2",       0, 0x03, 4, {0x03, 0x02, 0x01, 0x00}, {"1 COIN 1 CREDIT", "1 COIN 2 CREDITS", "1 COIN 5 CREDITS", "1 COIN 6 CREDITS"} },
+    { "INVINCIBLE",   0, 0x08, 2, {0x08, 0x00}, {"OFF", "ON"} },   /* hidden arcade switch: not on the test screen */
 };
 #define NDIPS (int)(sizeof dips / sizeof dips[0])
 static uint8_t *dipreg(int r) { return r ? &settings.dswb : &settings.dswa; }
@@ -53,7 +53,7 @@ void bindings_defaults(void) {
     memcpy(settings.key, k, sizeof k); memcpy(settings.pad, p, sizeof p);
 }
 void settings_defaults(void) {
-    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1;
+    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.quick_controls = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;
     bindings_defaults();
 }
@@ -119,6 +119,8 @@ void settings_load(void) {
         if (!strcmp(name, "widescreen")) settings.widescreen = atoi(val) != 0;
         else if (!strcmp(name, "square_pixels")) settings.square_pixels = atoi(val) != 0;
         else if (!strcmp(name, "fullscreen")) settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(name, "quick_controls")) settings.quick_controls = atoi(val) != 0;
+        else if (!strcmp(name, "infinite_lives")) settings.infinite_lives = atoi(val) != 0;
         else if (!strcmp(name, "no_slowdown")) settings.no_slowdown = atoi(val) != 0;
         else if (!strcmp(name, "start_area")) { int n = atoi(val); settings.start_area = n >= 1 && n <= 10 ? n : 1; }
         else if (!strcmp(name, "fence_fix")) settings.fence_fix = atoi(val) != 0;
@@ -140,6 +142,8 @@ void settings_save(void) {
     fprintf(f, "# Rolling Thunder settings (also changed from the in-game menu: Esc / F1, or Start + Select)\n");
     fprintf(f, "widescreen=%d\nsquare_pixels=%d\nfullscreen=%d\n", settings.widescreen, settings.square_pixels, settings.fullscreen);
     fprintf(f, "# 1 = full speed in busy scenes, 0 = slows down like the arcade board\nno_slowdown=%d\n", settings.no_slowdown);
+    fprintf(f, "# 1 = controls act sooner and jumps still count just past a ledge, 0 = as the arcade board\nquick_controls=%d\n", settings.quick_controls);
+    fprintf(f, "# 1 = dying doesn't use up a life\ninfinite_lives=%d\n", settings.infinite_lives);
     fprintf(f, "# area a new game starts at: 1-5 = story 1, 6-10 = story 2\nstart_area=%d\n", settings.start_area);
     fprintf(f, "# 1 = characters behind a fence can't jump up to the ledge above (not arcade behaviour)\nfence_fix=%d\n", settings.fence_fix);
     fprintf(f, "# DIP switches as the board reads them (hex, active low)\ndip_a=%02X\ndip_b=%02X\n", settings.dswa, settings.dswb);
@@ -152,8 +156,9 @@ void settings_save(void) {
 }
 
 /* ---------------- the menu ---------------- */
-enum { PAGE_MAIN, PAGE_CONTROLS };
-enum { I_SCREEN, I_PIXELS, I_FULL, I_SPEED, I_START, I_FENCE, I_DIP0, I_CONTROLS = I_DIP0 + NDIPS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_ARCADE };
+enum { I_SCREEN, I_PIXELS, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_INVINC, I_ARCADE, I_CONTROLS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { D_BACK = NDIPS - 1, D_N };      /* arcade page: every switch but the last in the list (INVINCIBLE, on the main page) */
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
 static const char *note;
@@ -169,11 +174,9 @@ static int main_change(int dir) {
     if (sel == I_SPEED) { settings.no_slowdown = !settings.no_slowdown; note = "WORKS STRAIGHT AWAY"; return M_SPEED; }
     if (sel == I_START) { settings.start_area = (settings.start_area - 1 + (dir < 0 ? 9 : 1)) % 10 + 1; note = "APPLIES FROM THE NEXT GAME"; return M_START; }
     if (sel == I_FENCE) { settings.fence_fix = !settings.fence_fix; note = "WORKS STRAIGHT AWAY"; return M_FENCE; }
-    if (sel >= I_DIP0 && sel < I_DIP0 + NDIPS) {
-        dip_step(&dips[sel - I_DIP0], dir);
-        note = strcmp(dips[sel - I_DIP0].label, "INVINCIBLE") ? "APPLIES FROM THE NEXT GAME" : "WORKS STRAIGHT AWAY";
-        return M_DIPS;
-    }
+    if (sel == I_LIVES) { settings.infinite_lives = !settings.infinite_lives; note = "WORKS STRAIGHT AWAY"; return M_LIVES; }
+    if (sel == I_QUICK) { settings.quick_controls = !settings.quick_controls; note = "WORKS STRAIGHT AWAY"; return M_QUICK; }
+    if (sel == I_INVINC) { dip_step(&dips[NDIPS - 1], dir); note = "WORKS STRAIGHT AWAY"; return M_DIPS; }
     return 0;
 }
 
@@ -188,12 +191,23 @@ int menu_nav(int nav) {
         case NAV_RIGHT: r = main_change(1); break;
         case NAV_OK:
             if (sel == I_CONTROLS) { page = PAGE_CONTROLS; sel = 0; col = 0; }
+            else if (sel == I_ARCADE) { page = PAGE_ARCADE; sel = 0; note = NULL; }
             else if (sel == I_RESET) { r = M_RESET | M_CLOSE; open_ = 0; }
             else if (sel == I_QUIT) r = M_QUIT;
             else if (sel == I_CLOSE) { r = M_CLOSE; open_ = 0; }
             else r = main_change(1);
             break;
         case NAV_BACK: r = M_CLOSE; open_ = 0; break;
+        }
+    } else if (page == PAGE_ARCADE) {
+        switch (nav) {
+        case NAV_UP: sel = (sel + D_N - 1) % D_N; break;
+        case NAV_DOWN: sel = (sel + 1) % D_N; break;
+        case NAV_LEFT: case NAV_RIGHT: case NAV_OK:
+            if (sel < D_BACK) { dip_step(&dips[sel], nav == NAV_LEFT ? -1 : 1); r = M_DIPS; }
+            else if (nav == NAV_OK) { page = PAGE_MAIN; sel = I_ARCADE; note = NULL; }
+            break;
+        case NAV_BACK: page = PAGE_MAIN; sel = I_ARCADE; note = NULL; break;
         }
     } else {
         switch (nav) {
@@ -212,7 +226,7 @@ int menu_nav(int nav) {
         case NAV_BACK: page = PAGE_MAIN; sel = I_CONTROLS; break;
         }
     }
-    if (r & (M_CLOSE | M_RESET | M_WIDESCREEN | M_FULLSCREEN | M_DIPS | M_FENCE | M_START | M_SPEED)) settings_save();
+    if (r & (M_CLOSE | M_RESET | M_WIDESCREEN | M_FULLSCREEN | M_DIPS | M_FENCE | M_START | M_SPEED | M_LIVES | M_QUICK)) settings_save();
     if (page == PAGE_CONTROLS || nav == NAV_OK) settings_save();
     return r;
 }
@@ -259,10 +273,9 @@ void menu_draw(uint32_t *fb, int w, int h) {
     if (page == PAGE_MAIN) {
         text(fb, w, h, 12, 0, "SETTINGS", CYAN, x0, y0);
         int row = 2;
-        y0 -= 7;
         for (int i = 0; i < I_MAIN_N; i++) {
-            if (i == I_SPEED) y0 += 4;                 /* small gaps between the groups */
-            if (i == I_CONTROLS) y0 += 4;
+            if (i == I_SPEED || i == I_START) y0 += 6;                 /* small gaps between the groups */
+            if (i == I_ARCADE || i == I_CLOSE) y0 += 6;
             const char *lab = "", *val = "";
             switch (i) {
             case I_SCREEN: lab = "SCREEN"; val = settings.widescreen ? "16:9 WIDE" : "4:3 ORIGINAL"; break;
@@ -271,11 +284,15 @@ void menu_draw(uint32_t *fb, int w, int h) {
             case I_SPEED: lab = "BUSY SCENES"; val = settings.no_slowdown ? "FULL SPEED" : "ARCADE SLOWDOWN"; break;
             case I_START: lab = "START AREA"; SDL_snprintf(buf, sizeof buf, "%d - STORY %d", settings.start_area, settings.start_area > 5 ? 2 : 1); val = buf; break;
             case I_FENCE: lab = "JUMPS BEHIND FENCES"; val = settings.fence_fix ? "BLOCKED" : "ARCADE"; break;
+            case I_LIVES: lab = "INFINITE LIVES"; val = settings.infinite_lives ? "ON" : "OFF"; break;
+            case I_QUICK: lab = "CONTROL RESPONSE"; val = settings.quick_controls ? "QUICK" : "ARCADE"; break;
+            case I_INVINC: lab = "INVINCIBLE"; val = dips[NDIPS - 1].name[dip_index(&dips[NDIPS - 1])]; break;
+            case I_ARCADE: lab = "ARCADE SWITCHES"; break;
             case I_CONTROLS: lab = "CONTROLS"; break;
             case I_RESET: lab = "RESET GAME"; break;
             case I_QUIT: lab = "QUIT"; break;
             case I_CLOSE: lab = "BACK TO GAME"; break;
-            default: lab = dips[i - I_DIP0].label; val = dips[i - I_DIP0].name[dip_index(&dips[i - I_DIP0])];
+            default: break;
             }
             uint32_t c = i == sel ? YELLOW : WHITE;
             if (i == sel) text(fb, w, h, 0, row, cur, YELLOW, x0, y0);
@@ -284,8 +301,17 @@ void menu_draw(uint32_t *fb, int w, int h) {
             row++;
         }
         const char *foot = note ? note : sel == I_SCREEN ? "THIS RESTARTS THE GAME" : "LEFT/RIGHT CHANGES  OK SELECTS";
-        y0 = py + 9;
+        y0 = py + 14;
         text(fb, w, h, (cols - (int)strlen(foot)) / 2, 22, foot, GREY, x0, y0);
+    } else if (page == PAGE_ARCADE) {
+        text(fb, w, h, 9, 0, "ARCADE SWITCHES", CYAN, x0, y0);
+        for (int i = 0; i < D_N; i++) {
+            int row = 3 + i + (i == D_BACK);
+            if (i == sel) text(fb, w, h, 0, row, cur, YELLOW, x0, y0);
+            text(fb, w, h, 2, row, i == D_BACK ? "BACK" : dips[i].label, i == sel ? YELLOW : WHITE, x0, y0);
+            if (i < D_BACK) rtext(fb, w, h, cols, row, dips[i].name[dip_index(&dips[i])], i == sel ? YELLOW : GREY, x0, y0);
+        }
+        text(fb, w, h, 4, 22, "APPLIES FROM THE NEXT GAME", GREY, x0, py + 14);
     } else {
         text(fb, w, h, 12, 0, "CONTROLS", CYAN, x0, y0);
         text(fb, w, h, 8, 2, "KEY 1", GREY, x0, y0);

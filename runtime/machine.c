@@ -61,6 +61,9 @@ static M6301 mcu;
 static long frame;
 static int64_t frame_start;
 static char err[256];
+int rt_infinite_lives;
+int rt_quick;        /* optional: quicker controls and a little grace at ledges */
+static uint32_t raw_inputs;
 int rt_start_area;   /* optional: 0 = area 1 (untouched), 1-9 = new games start at area 2-10 */
 int rt_fence;        /* optional fix: no ledge jumps from behind fences (tools/patches.py) */
 static int no_slowdown;   /* optional: extra CPU time for frames whose work isn't finished (see overtime) */
@@ -395,7 +398,30 @@ void machine_reset(void) {
     memset(&snap, 0, sizeof snap);
 }
 
+/* ---- quick controls ---- */
+static uint8_t quick_saved[12];
+void rt_quick_input(M6809 *c) {        /* X = 4276 (player 1's controls) or 426A (player 2's) */
+    static uint8_t held[2]; static long at[2];
+    int p2 = c->x != 0x4276; uint32_t in = p2 ? raw_inputs >> 6 : raw_inputs;
+    for (int i = 0; i < 12; i++) quick_saved[i] = c->rd(c, (uint16_t)(c->x + i));
+    uint8_t now = (uint8_t)(in & (IN_P1_JUMP | IN_P1_SHOOT)), was = frame - at[p2] > 8 ? now : held[p2], press = now & ~was;
+    held[p2] = now; at[p2] = frame;
+    uint8_t rec[12] = { (press & IN_P1_JUMP) != 0, (in & IN_P1_JUMP) != 0, (press & IN_P1_SHOOT) != 0, (in & IN_P1_SHOOT) != 0,
+        0, (in & IN_P1_UP) != 0, 0, (in & IN_P1_DOWN) != 0, 0, (in & IN_P1_RIGHT) != 0, 0, (in & IN_P1_LEFT) != 0 };
+    for (int i = 0; i < 12; i++) c->wr(c, (uint16_t)(c->x + i), rec[i]);
+}
+void rt_quick_input_end(M6809 *c) { for (int i = 0; i < 12; i++) c->wr(c, (uint16_t)(c->x + i), quick_saved[i]); }
+#define LEDGE_GRACE 4                  /* frames */
+int rt_ledge_grace(M6809 *c) {
+    static long first, last;
+    if (c->x != 0x0410 || (shared[0x411] & 0xFC) != 0x04) return 0;     /* only the player, only running */
+    if (frame - last > LEDGE_GRACE || frame < last) first = frame;      /* (the game skips this check every fourth frame) */
+    last = frame;
+    return frame - first < LEDGE_GRACE;
+}
+void machine_set_quick_controls(int on) { rt_quick = on ? 1 : 0; }
 void machine_set_inputs(uint32_t b) {
+    raw_inputs = b;
     /* active-low ports, bit layout from MAME's rthunder input definitions */
     uint8_t i0 = 0xFF, i1 = 0xFF, i2 = 0xFF;
     if (b & IN_P1_JUMP)  i0 &= ~0x02;
@@ -552,6 +578,11 @@ void rt_set_start_area(M6809 *c) {    /* two stories of five areas; the area num
     p[4] = (uint8_t)(n % 5); p[5] = n == 9 ? 0x10 : (uint8_t)(n + 1);
     p[16] = (uint8_t)(n + 1);         /* which scene the screen after this area shows */
 }
+void rt_give_life(void) {              /* lives left (16C0) is BCD; the next life takes one off again */
+    uint8_t *n = &shared[0x16C0];
+    if (*n < 0x99) *n = (uint8_t)((*n & 15) == 9 ? *n + 7 : *n + 1);
+}
+void machine_set_infinite_lives(int on) { rt_infinite_lives = on ? 1 : 0; }
 void machine_set_no_slowdown(int on) { no_slowdown = on ? 1 : 0; }
 void machine_set_start_area(int area) { rt_start_area = area >= 1 && area <= 10 ? area - 1 : 0; }
 void machine_set_fence_fix(int on) { rt_fence = on ? 1 : 0; }
