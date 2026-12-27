@@ -1,3 +1,15 @@
 1 ICON "app.ico"
 1 24 "app.manifest"
 2 10 "launcher_art.png"
+1 VERSIONINFO FILEVERSION 1,0,0,0 PRODUCTVERSION 1,0,0,0
+{
+  BLOCK "StringFileInfo" { BLOCK "080904B0" {
+    VALUE "FileDescription", "Recomp Thunder"
+    VALUE "ProductName", "Recomp Thunder"
+    VALUE "FileVersion", "1.0"
+    VALUE "ProductVersion", "1.0"
+    VALUE "OriginalFilename", "RecompThunder.exe"
+    VALUE "InternalName", "RecompThunder"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x809, 1200 }
+}

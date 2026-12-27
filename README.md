@@ -1,4 +1,4 @@
-# RT-Recomp — Rolling Thunder native PC port (static recompilation)
+# Recomp Thunder — a native PC port of Rolling Thunder (static recompilation)
 
 A static recompilation of Namco's arcade game *Rolling Thunder* (1986, Namco System 86) into
 native C, with an SDL3 front end. The three programs on the original board — two Motorola 6809s
@@ -62,7 +62,7 @@ $CC -O2 -Iruntime -c runtime/machine.c runtime/video.c runtime/romset.c
 $CC -O2 -Iruntime -I$SDL/include -c runtime/main_sdl.c runtime/menu.c runtime/crt.c runtime/launcher.c
 x86_64-w64-mingw32-windres -Iruntime runtime/app.rc app.o
 $CXX -O2 -std=c++17 -I$Y -Iruntime -c runtime/sound.cpp $Y/ymfm_opm.cpp
-$CXX -o RollingThunder.exe main_sdl.o menu.o crt.o launcher.o romset.o app.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
+$CXX -o RecompThunder.exe main_sdl.o menu.o crt.o launcher.o romset.o app.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
      -L$SDL/lib -lSDL3 -lole32 -luuid -lshell32 -lcomctl32 -lgdi32 -mwindows -static-libgcc -static-libstdc++
 ```
 

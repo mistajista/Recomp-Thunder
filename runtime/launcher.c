@@ -232,9 +232,9 @@ bool launcher_run(void) {
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hIcon = LoadIconW(in, MAKEINTRESOURCEW(1));
     wc.hIconSm = (HICON)LoadImageW(in, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     RegisterClassExW(&wc);
-    win = CreateWindowExW(0, L"RTLauncher", L"Rolling Thunder", STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, NULL, NULL, in, NULL);
+    win = CreateWindowExW(0, L"RTLauncher", L"Recomp Thunder", STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, NULL, NULL, in, NULL);
     if (!win) return false;
-    title = child(L"STATIC", L"Rolling Thunder", SS_NOPREFIX, 0);
+    title = child(L"STATIC", L"Recomp Thunder", SS_NOPREFIX, 0);
     sub = child(L"STATIC", L"Where are your ROMs?\nChoose a zip or a folder, or drop one here.", SS_NOPREFIX, 0);
     path_box = child(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | ES_READONLY, ID_PATH);
     zip_b = child(L"BUTTON", L"Choose &zip\x2026", WS_TABSTOP | BS_OWNERDRAW, ID_ZIP);
@@ -276,7 +276,7 @@ bool launcher_run(void) {
     char msg[512];
     while (!romset_open(settings.rom_path, msg, sizeof msg)) {
         const SDL_MessageBoxButtonData b[3] = { { 0, 1, "Choose zip" }, { 0, 2, "Choose folder" }, { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit" } };
-        const SDL_MessageBoxData d = { SDL_MESSAGEBOX_INFORMATION, NULL, "Rolling Thunder", msg, 3, b, NULL }; int hit = 0;
+        const SDL_MessageBoxData d = { SDL_MESSAGEBOX_INFORMATION, NULL, "Recomp Thunder", msg, 3, b, NULL }; int hit = 0;
         if (!SDL_ShowMessageBox(&d, &hit) || !hit) return false;
         const SDL_DialogFileFilter z[1] = { { "Zip files", "zip" } };
         SDL_SetAtomicInt(&got, 0);

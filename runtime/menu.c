@@ -150,7 +150,7 @@ void settings_load(void) {
 void settings_save(void) {
     char p[1100]; path(p, sizeof p);
     FILE *f = fopen(p, "w"); if (!f) return;
-    fprintf(f, "# Rolling Thunder settings (also changed from the in-game menu: Esc / F1, or Start + Select)\n");
+    fprintf(f, "# Recomp Thunder settings (also changed from the in-game menu: Esc / F1, or Start + Select)\n");
     fprintf(f, "# where the ROMs are (a folder or a zip), and 1 = show the launcher first\n");
     if (settings.rom_path[0]) fprintf(f, "rom_path=%s\n", settings.rom_path);
     fprintf(f, "launcher=%d\n", settings.launcher);

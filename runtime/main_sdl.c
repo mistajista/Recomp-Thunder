@@ -1,4 +1,4 @@
-/* main_sdl.c - Rolling Thunder native port: SDL3 window, input, audio.
+/* main_sdl.c - Recomp Thunder, a native port of Rolling Thunder: SDL3 window, input, audio.
  *
  * Default controls (all changeable in the in-game menu: Esc or F1, or Start + Select on a gamepad)
  *   Arrows        move / aim up / crouch      D-pad or left stick
@@ -24,7 +24,7 @@
 #include "romset.h"
 #include "video.h"
 
-#define TITLE "Rolling Thunder"
+#define TITLE "Recomp Thunder"
 #define WIDE_W 384      /* 16:9 with the arcade monitor's pixel shape: 384 x 224 */
 
 static SDL_Gamepad *pads[2];
