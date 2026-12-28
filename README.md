@@ -83,7 +83,7 @@ F4 arcade / square pixels · F5 16:9 / 4:3 · F11 fullscreen · F6 CRT filter ·
 ## Credits and licences
 
 - This project: BSD-3-Clause, © mistajista (`LICENSE`).
-
+- Made by mistajista (ideas, direction, play-testing) together with Claude, Anthropic's AI (code and artwork).
 - Hardware behaviour follows MAME's BSD-3-Clause sources — see `third_party/MAME-NOTICE.txt`.
 - YM2151 emulation: ymfm by Aaron Giles (BSD-3-Clause) — `third_party/ymfm-LICENSE.txt`.
 - SDL3 (zlib licence) — `third_party/SDL3-LICENSE.txt`.
