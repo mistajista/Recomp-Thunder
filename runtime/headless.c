@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     long dip_frame[64]; uint8_t dip_a[64], dip_b[64]; int ndip = 0, di = 0;
     long roam_frame[64]; int roam_val[64], nroam = 0, vi = 0;
     long quick_frame[64]; int quick_val[64], nquick = 0, qi = 0;
+    long exit_frame[64]; int exit_val[64], nexit = 0, ei = 0;
     long ammo_frame[64]; int ammo_val[64], nammo = 0, bi = 0;
     long lives_frame[64]; int lives_val[64], nlives = 0, li = 0;
     long over_frame[64]; int over_val[64], nover = 0, oi = 0;
@@ -57,6 +58,8 @@ int main(int argc, char **argv) {
               if (sscanf(line, "V %d", &vv) == 1) { machine_set_free_roam(vv); continue; } }
             { long jf; int jv; if (sscanf(line, "J %ld %d", &jf, &jv) == 2) { if (nquick < 64) { quick_frame[nquick] = jf; quick_val[nquick++] = jv; } continue; }
               if (sscanf(line, "J %d", &jv) == 1) { machine_set_quick_controls(jv); continue; } }
+            { long ef; int ev_; if (sscanf(line, "E %ld %d", &ef, &ev_) == 2) { if (nexit < 64) { exit_frame[nexit] = ef; exit_val[nexit++] = ev_; } continue; }
+              if (sscanf(line, "E %d", &ev_) == 1) { machine_set_exit_shots(ev_); continue; } }
             { long bf; int bv; if (sscanf(line, "B %ld %d", &bf, &bv) == 2) { if (nammo < 64) { ammo_frame[nammo] = bf; ammo_val[nammo++] = bv; } continue; }
               if (sscanf(line, "B %d", &bv) == 1) { machine_set_infinite_ammo(bv); continue; } }
             { long lf; int lv; if (sscanf(line, "L %ld %d", &lf, &lv) == 2) { if (nlives < 64) { lives_frame[nlives] = lf; lives_val[nlives++] = lv; } continue; }
@@ -88,6 +91,7 @@ int main(int argc, char **argv) {
         while (di < ndip && dip_frame[di] <= f) { machine_set_dips(dip_a[di], dip_b[di]); di++; }
         while (vi < nroam && roam_frame[vi] <= f) { machine_set_free_roam(roam_val[vi]); vi++; }
         while (qi < nquick && quick_frame[qi] <= f) { machine_set_quick_controls(quick_val[qi]); qi++; }
+        while (ei < nexit && exit_frame[ei] <= f) { machine_set_exit_shots(exit_val[ei]); ei++; }
         while (bi < nammo && ammo_frame[bi] <= f) { machine_set_infinite_ammo(ammo_val[bi]); bi++; }
         while (li < nlives && lives_frame[li] <= f) { machine_set_infinite_lives(lives_val[li]); li++; }
         while (oi < nover && over_frame[oi] <= f) { machine_set_no_slowdown(over_val[oi]); oi++; }

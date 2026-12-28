@@ -55,12 +55,12 @@ void bindings_defaults(void) {
 /* back to how the arcade board plays and looks; leaves the controls, fullscreen, the launcher and the ROMs alone */
 static void arcade_defaults(void) {
     settings.widescreen = 0; settings.square_pixels = 0; settings.crt = 0;
-    settings.no_slowdown = 0; settings.quick_controls = 0; settings.fence_fix = 0;
+    settings.no_slowdown = 0; settings.quick_controls = 0; settings.fence_fix = 0; settings.exit_shots = 0;
     settings.start_area = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.free_roam = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;       /* factory switches, invincibility off */
 }
 void settings_defaults(void) {
-    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.launcher = 1; settings.rom_path[0] = 0; settings.quick_controls = 0; settings.free_roam = 0;
+    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.exit_shots = 0; settings.launcher = 1; settings.rom_path[0] = 0; settings.quick_controls = 0; settings.free_roam = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;
     bindings_defaults();
 }
@@ -130,6 +130,7 @@ void settings_load(void) {
         else if (!strcmp(name, "fullscreen")) settings.fullscreen = atoi(val) != 0;
         else if (!strcmp(name, "quick_controls")) settings.quick_controls = atoi(val) != 0;
         else if (!strcmp(name, "crt_filter")) { settings.crt = atoi(val); if (settings.crt < 0 || settings.crt > 3) settings.crt = 0; }
+        else if (!strcmp(name, "exit_shots")) settings.exit_shots = atoi(val) != 0;
         else if (!strcmp(name, "infinite_ammo")) settings.infinite_ammo = atoi(val) != 0;
         else if (!strcmp(name, "infinite_lives")) settings.infinite_lives = atoi(val) != 0;
         else if (!strcmp(name, "no_slowdown")) settings.no_slowdown = atoi(val) != 0;
@@ -158,6 +159,7 @@ void settings_save(void) {
     fprintf(f, "# 1 = full speed in busy scenes, 0 = slows down like the arcade board\nno_slowdown=%d\n", settings.no_slowdown);
     fprintf(f, "# 1 = controls act sooner and jumps still count just past a ledge, 0 = as the arcade board\nquick_controls=%d\n", settings.quick_controls);
     fprintf(f, "# CRT filter: 0 = off, 1 = scanlines, 2 = arcade monitor, 3 = curved monitor\ncrt_filter=%d\n", settings.crt);
+    fprintf(f, "# 1 = shots go into the exit doorway or hit the wall beside it (0 = fly over it, as in the arcade)\nexit_shots=%d\n", settings.exit_shots);
     fprintf(f, "# 1 = shooting uses up no bullets\ninfinite_ammo=%d\n", settings.infinite_ammo);
     fprintf(f, "# 1 = dying doesn't use up a life\ninfinite_lives=%d\n", settings.infinite_lives);
     fprintf(f, "# area a new game starts at: 1-5 = story 1, 6-10 = story 2\nstart_area=%d\n", settings.start_area);
@@ -173,7 +175,7 @@ void settings_save(void) {
 
 /* ---------------- the menu ---------------- */
 enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_ARCADE };
-enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_DEFAULTS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_SPEED, I_QUICK, I_FENCE, I_EXIT, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_DEFAULTS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
 enum { D_BACK = NDIPS - 1, D_N };      /* arcade page: every switch but the last in the list (INVINCIBLE, on the main page) */
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
@@ -193,6 +195,7 @@ static int main_change(int dir) {
     if (sel == I_SPEED) { settings.no_slowdown = !settings.no_slowdown; note = "WORKS STRAIGHT AWAY"; return M_SPEED; }
     if (sel == I_START) { settings.start_area = (settings.start_area - 1 + (dir < 0 ? 9 : 1)) % 10 + 1; note = "APPLIES FROM THE NEXT GAME"; return M_START; }
     if (sel == I_FENCE) { settings.fence_fix = !settings.fence_fix; note = "WORKS STRAIGHT AWAY"; return M_FENCE; }
+    if (sel == I_EXIT) { settings.exit_shots = !settings.exit_shots; note = "WORKS STRAIGHT AWAY"; return M_EXIT; }
     if (sel == I_AMMO) { settings.infinite_ammo = !settings.infinite_ammo; note = "WORKS STRAIGHT AWAY"; return M_AMMO; }
     if (sel == I_LIVES) { settings.infinite_lives = !settings.infinite_lives; note = "WORKS STRAIGHT AWAY"; return M_LIVES; }
     if (sel == I_QUICK) { settings.quick_controls = !settings.quick_controls; note = "WORKS STRAIGHT AWAY"; return M_QUICK; }
@@ -217,7 +220,7 @@ int menu_nav(int nav) {
             else if (sel == I_DEFAULTS) {
                 if (!sure) { sure = 1; note = "THE GAME RESTARTS  OK CONFIRMS"; break; }
                 sure = 0; note = NULL; arcade_defaults(); settings_save(); open_ = 0;
-                r = M_ROAM | M_QUICK | M_AMMO | M_LIVES | M_SPEED | M_START | M_FENCE | M_DIPS | M_WIDESCREEN | M_CLOSE;
+                r = M_ROAM | M_QUICK | M_AMMO | M_EXIT | M_LIVES | M_SPEED | M_START | M_FENCE | M_DIPS | M_WIDESCREEN | M_CLOSE;
             }
             else if (sel == I_RESET) { r = M_RESET | M_CLOSE; open_ = 0; }
             else if (sel == I_QUIT) r = M_QUIT;
@@ -253,7 +256,7 @@ int menu_nav(int nav) {
         case NAV_BACK: page = PAGE_MAIN; sel = I_CONTROLS; break;
         }
     }
-    if (r & (M_CLOSE | M_RESET | M_WIDESCREEN | M_FULLSCREEN | M_DIPS | M_FENCE | M_START | M_SPEED | M_LIVES | M_QUICK | M_AMMO)) settings_save();
+    if (r & (M_CLOSE | M_RESET | M_WIDESCREEN | M_FULLSCREEN | M_DIPS | M_FENCE | M_START | M_SPEED | M_LIVES | M_QUICK | M_AMMO | M_EXIT)) settings_save();
     if (page == PAGE_CONTROLS || nav == NAV_OK) settings_save();
     return r;
 }
@@ -299,7 +302,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
     char buf[64], cur[2] = { (char)(0x80 + 0x63), 0 };   /* life-bar block as the cursor */
     if (page == PAGE_MAIN) {
         text(fb, w, h, 12, 0, "SETTINGS", CYAN, x0, y0);
-        int row = 2;
+        int row = 2; y0 -= 6;
         for (int i = 0; i < I_MAIN_N; i++) {
             if (i == I_SPEED || i == I_START) y0 += 4;                 /* small gaps between the groups */
             if (i == I_ARCADE || i == I_CLOSE) y0 += 4;
@@ -312,6 +315,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             case I_SPEED: lab = "BUSY SCENES"; val = settings.no_slowdown ? "FULL SPEED" : "ARCADE SLOWDOWN"; break;
             case I_START: lab = "START AREA"; SDL_snprintf(buf, sizeof buf, "%d - STORY %d", settings.start_area, settings.start_area > 5 ? 2 : 1); val = buf; break;
             case I_FENCE: lab = "JUMPS BEHIND FENCES"; val = settings.fence_fix ? "BLOCKED" : "ARCADE"; break;
+            case I_EXIT: lab = "SHOTS ENTER DOORWAYS"; val = settings.exit_shots ? "ON" : "OFF"; break;
             case I_AMMO: lab = "INFINITE BULLETS"; val = settings.infinite_ammo ? "ON" : "OFF"; break;
             case I_LIVES: lab = "INFINITE LIVES"; val = settings.infinite_lives ? "ON" : "OFF"; break;
             case I_QUICK: lab = "CONTROL RESPONSE"; val = settings.quick_controls ? "QUICK" : "ARCADE"; break;

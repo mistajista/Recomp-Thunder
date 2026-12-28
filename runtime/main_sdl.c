@@ -22,6 +22,7 @@
 #include "crt.h"
 #include "launcher.h"
 #include "romset.h"
+#include "buttons.h"
 #include "video.h"
 
 #define TITLE "Recomp Thunder"
@@ -39,7 +40,7 @@ static void input_log_open(void) {
     SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
     if (input_log) fclose(input_log);
     input_log = fopen(path, "w");
-    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\nL %d\nJ %d\nV %d\nB %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, settings.no_slowdown, settings.infinite_lives, settings.quick_controls, settings.free_roam, settings.infinite_ammo);   /* replays need the same mode and DIP switches */
+    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\nL %d\nJ %d\nV %d\nB %d\nE %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, settings.no_slowdown, settings.infinite_lives, settings.quick_controls, settings.free_roam, settings.infinite_ammo, settings.exit_shots);   /* replays need the same mode and DIP switches */
     last_logged = 0xFFFFFFFF;
 }
 static void run_frame_logged(uint32_t bits, float *audio) {
@@ -68,30 +69,36 @@ static bool pad_down(SDL_Gamepad *p, int b) {
 }
 static bool pad_action(SDL_Gamepad *p, int a) { return pad_down(p, settings.pad[a][0]) || pad_down(p, settings.pad[a][1]); }
 
-/* Start + Select together opens the menu. Those two buttons reach the game 0.1 s late, so that
-   pressing both does not also insert a coin or start a game; a quick tap is still delivered. */
-typedef struct { Uint64 since[2]; bool sent[2]; Uint64 pulse[2]; bool chord; } Chord;
-static Chord chords[2];
-#define CHORD_NS 100000000ull
-static bool chord_menu;              /* set when the chord is pressed */
-static void chord_update(int i, SDL_Gamepad *p, bool *coin, bool *start) {
-    Chord *c = &chords[i]; Uint64 now = SDL_GetTicksNS();
+static bool key_action(const bool *k, int a) {
+    return (settings.key[a][0] && k[settings.key[a][0]]) || (settings.key[a][1] && k[settings.key[a][1]]);
+}
+
+/* coin and start: see buttons.h. One set per player; the keyboard's coin / start keys feed the same ones */
+static Buttons buttons[2];
+static bool tapped[2][2];
+static bool chord_menu;              /* set when Start + Select is pressed */
+static void pad_coin_start(int i, SDL_Gamepad *p) {
     bool held[2] = { pad_action(p, A_COIN), pad_action(p, A_START) };
-    if (c->chord) { if (!held[0] && !held[1]) c->chord = false; *coin = *start = false; return; }
-    if (held[0] && held[1]) { c->chord = true; chord_menu = true; c->since[0] = c->since[1] = 0; *coin = *start = false; return; }
-    bool out[2];
-    for (int k = 0; k < 2; k++) {
-        if (held[k]) {
-            if (!c->since[k]) { c->since[k] = now; c->sent[k] = false; }
-            if (now - c->since[k] >= CHORD_NS) c->sent[k] = true;
-            out[k] = c->sent[k];
-        } else {
-            if (c->since[k] && !c->sent[k]) c->pulse[k] = now + 80000000ull;   /* short tap: deliver it now */
-            c->since[k] = 0;
-            out[k] = now < c->pulse[k];
-        }
-    }
-    *coin = out[0]; *start = out[1];
+    if (buttons_pad(&buttons[i], held, tapped[i], SDL_GetTicksNS())) chord_menu = true;
+    tapped[i][0] = tapped[i][1] = false;
+}
+static void pad_tapped(SDL_JoystickID id, int button) {   /* so that not even the quickest tap falls between two looks */
+    for (int i = 0; i < 2; i++) if (pads[i] && SDL_GetGamepadID(pads[i]) == id)
+        for (int k = 0; k < 2; k++) { int a = k ? A_START : A_COIN; if (settings.pad[a][0] == button || settings.pad[a][1] == button) tapped[i][k] = true; }
+}
+static void key_tapped(SDL_Scancode sc) {
+    if (sc == settings.key[A_COIN][0] || sc == settings.key[A_COIN][1]) buttons_press(&buttons[0], B_COIN);
+    if (sc == settings.key[A_START][0] || sc == settings.key[A_START][1]) buttons_press(&buttons[0], B_START);
+    if (sc == SDL_SCANCODE_6) buttons_press(&buttons[1], B_COIN);
+    if (sc == SDL_SCANCODE_2) buttons_press(&buttons[1], B_START);
+}
+static uint32_t coin_start_frame(void) {                  /* once per game frame */
+    const bool *k = SDL_GetKeyboardState(NULL); uint32_t b = 0;
+    if (buttons_frame(&buttons[0], B_COIN, key_action(k, A_COIN)))   b |= IN_COIN1;
+    if (buttons_frame(&buttons[0], B_START, key_action(k, A_START))) b |= IN_START1;
+    if (buttons_frame(&buttons[1], B_COIN, k[SDL_SCANCODE_6]))       b |= IN_COIN2;
+    if (buttons_frame(&buttons[1], B_START, k[SDL_SCANCODE_2]))      b |= IN_START2;
+    return b;
 }
 
 static uint32_t pad_bits(SDL_Gamepad *p, int player) {
@@ -105,15 +112,9 @@ static uint32_t pad_bits(SDL_Gamepad *p, int player) {
     if (pad_action(p, A_DOWN) || ay > dz)   b |= IN_P1_DOWN << s;
     if (pad_action(p, A_SHOOT)) b |= IN_P1_SHOOT << s;
     if (pad_action(p, A_JUMP))  b |= IN_P1_JUMP << s;
-    bool coin, start; chord_update(player, p, &coin, &start);
-    if (coin)  b |= player ? IN_COIN2 : IN_COIN1;
-    if (start) b |= player ? IN_START2 : IN_START1;
     return b;
 }
 
-static bool key_action(const bool *k, int a) {
-    return (settings.key[a][0] && k[settings.key[a][0]]) || (settings.key[a][1] && k[settings.key[a][1]]);
-}
 static uint32_t read_inputs(void) {
     const bool *k = SDL_GetKeyboardState(NULL);
     uint32_t b = 0;
@@ -123,10 +124,6 @@ static uint32_t read_inputs(void) {
     if (key_action(k, A_DOWN))  b |= IN_P1_DOWN;
     if (key_action(k, A_SHOOT)) b |= IN_P1_SHOOT;
     if (key_action(k, A_JUMP))  b |= IN_P1_JUMP;
-    if (key_action(k, A_COIN))  b |= IN_COIN1;
-    if (key_action(k, A_START)) b |= IN_START1;
-    if (k[SDL_SCANCODE_6]) b |= IN_COIN2;
-    if (k[SDL_SCANCODE_2]) b |= IN_START2;
     b |= pad_bits(pads[0], 0) | pad_bits(pads[1], 1);
     /* a 4-way joystick can't press opposite directions */
     if ((b & IN_P1_LEFT) && (b & IN_P1_RIGHT)) b &= ~(IN_P1_LEFT | IN_P1_RIGHT);
@@ -193,6 +190,7 @@ int main(int argc, char **argv) {
     machine_set_start_area(settings.start_area);
     machine_set_no_slowdown(settings.no_slowdown);
     machine_set_infinite_lives(settings.infinite_lives);
+    machine_set_exit_shots(settings.exit_shots);
     machine_set_infinite_ammo(settings.infinite_ammo);
     machine_set_quick_controls(settings.quick_controls);
     machine_set_widescreen(widescreen); machine_reset();
@@ -254,6 +252,7 @@ int main(int argc, char **argv) {
                     break;
                 }
                 if (ev.key.repeat) break;
+                key_tapped(ev.key.scancode);
                 if (ev.key.scancode == SDL_SCANCODE_ESCAPE || ev.key.scancode == SDL_SCANCODE_F1) menu_open();
                 else if (ev.key.scancode == SDL_SCANCODE_P) paused = !paused;
                 else if (ev.key.scancode == SDL_SCANCODE_F3) pending_menu |= M_RESET;
@@ -288,7 +287,7 @@ int main(int argc, char **argv) {
                     else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) pending_menu |= menu_nav(NAV_OK);
                     else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) pending_menu |= menu_nav(NAV_BACK);
                     else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) pending_menu |= menu_nav(NAV_CLEAR);
-                }
+                } else pad_tapped(ev.gbutton.which, ev.gbutton.button);
                 break;
             case SDL_EVENT_GAMEPAD_AXIS_MOTION:   /* triggers can be bound too */
                 if (menu_is_open() && menu_capturing() == 2 && ev.gaxis.value > 20000) {
@@ -302,7 +301,7 @@ int main(int argc, char **argv) {
         /* gamepads: Start + Select chord, and menu navigation with auto-repeat */
         for (int i = 0; i < 2; i++) {
             if (!pads[i]) continue;
-            bool coin, start; chord_update(i, pads[i], &coin, &start);   /* (also run inside read_inputs) */
+            pad_coin_start(i, pads[i]);
             if (menu_is_open() && !menu_capturing()) {
                 int d = pad_nav_dir(pads[i]); Uint64 now = SDL_GetTicksNS();
                 if (d != nav_last[i]) { nav_last[i] = d; nav_next[i] = now + 400000000ull; if (d >= 0) pending_menu |= menu_nav(d); }
@@ -323,6 +322,10 @@ int main(int argc, char **argv) {
             if (r & M_QUICK) {
                 machine_set_quick_controls(settings.quick_controls);
                 if (input_log) { fprintf(input_log, "J %ld %d\n", machine_frame_count(), settings.quick_controls); fflush(input_log); }
+            }
+            if (r & M_EXIT) {
+                machine_set_exit_shots(settings.exit_shots);
+                if (input_log) { fprintf(input_log, "E %ld %d\n", machine_frame_count(), settings.exit_shots); fflush(input_log); }
             }
             if (r & M_AMMO) {
                 machine_set_infinite_ammo(settings.infinite_ammo);
@@ -356,6 +359,7 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (paused || menu_is_open()) { buttons_clear(&buttons[0]); buttons_clear(&buttons[1]); }
         if (!paused && !menu_is_open()) {
             uint32_t bits = read_inputs();
             /* ---- frame pacing ----
@@ -387,7 +391,7 @@ int main(int argc, char **argv) {
             }
             if (frames) redraw = true;
             for (int f = 0; f < frames; f++) {
-                run_frame_logged(bits, audio ? abuf : NULL);
+                run_frame_logged(bits | coin_start_frame(), audio ? abuf : NULL);
                 if (audio) SDL_PutAudioStreamData(audio, abuf, sizeof abuf);
             }
             if (audio && SDL_GetAudioStreamQueued(audio) < (int)sizeof abuf / 4) {

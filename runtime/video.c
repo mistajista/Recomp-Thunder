@@ -387,6 +387,22 @@ static int room_showing(const VideoState *v) {
     return m0 >= 13 || (other == 0 && m1 >= 2);   /* complete, or being drawn in (rest still blank) */
 }
 
+static int16_t track_src[VIDEO_W + 96]; static int track_wide;
+void video_track(const VideoState *v, int wide) {
+    track_wide = 0;
+    if (!wide) return;
+    if (v->pillarbox || v->titleroom || room_showing(v)) { edges_reset(); return; }
+    OW = VIDEO_W + 96; MARGIN = 48; build_margin_map(v);
+    memcpy(track_src, xsrc, sizeof track_src); track_wide = 1;
+}
+int video_tile(const VideoState *v, int x, int y) {
+    if (track_wide) { if (x < -48 || x >= VIDEO_W + 48) return -1; x = track_src[x + 48]; }
+    else if (x < 0 || x >= VIDEO_W) return -1;
+    int tx = ((x + VIS_X0) + v->xscroll0[0] - 47) & 0x1FF, ty = ((y + VIS_Y0) + v->yscroll0[0] + 9) & 0xFF;   /* as draw_tilemap, chip 0 layer 0 */
+    int b = 2 * ((ty >> 3) * 64 + (tx >> 3));
+    return v->vram0[b] << 8 | v->vram0[b + 1];
+}
+int video_moved(int x) { return track_wide && x >= -48 && x < VIDEO_W + 48 ? track_src[x + 48] - x : 0; }
 void video_render_wide(const VideoState *v, uint32_t *out, int width) {
     use_rowmap = 0; room_spread = 0;
     int splash = width == VIDEO_W + 96 && !v->titleroom && !v->pillarbox && room_showing(v);

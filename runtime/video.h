@@ -30,6 +30,12 @@ void video_init(const VideoRoms *r);
 void video_draw_text(uint32_t *out, int w, int h, int x, int y, const char *str, uint32_t tint);
 int video_font_tile(int code, int x, int y);
 uint32_t video_font_color(int pen);
+/* widescreen moves some end walls. video_track: once per game frame, keeps count of that the same way
+   whether or not the frame is drawn. video_tile: scenery tile (code << 8 | attribute) shown at a point of the
+   screen (original-screen x, so -48..335 in widescreen), or -1. */
+void video_track(const VideoState *v, int wide);
+int video_tile(const VideoState *v, int x, int y);
+int video_moved(int x);      /* how far to the right of x the original of what is shown at x lies */
 void video_render(const VideoState *v, uint32_t *out);
 /* wider output centred on the original screen; width <= 512, out is width x VIDEO_H */
 void video_render_wide(const VideoState *v, uint32_t *out, int width);

@@ -101,6 +101,12 @@ WIDESCREEN = {
         # pistol (16CA) or machine-gun (16CC) count; add nothing instead.
         0xA318: ('rt_infinite_ammo', 'imm', (0x9999, 0x0000)),
         0xA688: ('rt_infinite_ammo', 'imm', (0x9999, 0x0000)),
+        # Widescreen moves the walls at a level's ends outwards: when the game looks up the tile a shot
+        # touches (sub_D477, ADDD 10,X), look where that wall is drawn, so sparks don't hang in mid-air.
+        0xD47E: ('rt_widescreen', 'c', 'rt_shot_x(c);'),
+        # Optional (settings menu): shots stop at a level's exit. In the arcade they fly on over the doorway.
+        # sub_D410 moves a shot and answers "hit something solid" in B: let it answer for that wall too.
+        0xD426: ('rt_exit_shots', 'pre', 'rt_end_wall(c);'),
         # Optional (settings menu): free roam, for looking round the levels. The player's own state
         # routine is skipped and rt_fly_move moves him with the game's movement and camera code
         # (8E05 across, 9076 up/down); while that runs, walls and floors answer "nothing here".
@@ -128,7 +134,7 @@ WIDESCREEN = {
         0xBD0B: ('rt_fence', 'pre', 'rt_fence_refuse(c);'),
     },
 }
-HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c); void rt_give_life(void); void rt_quick_input(M6809 *c); void rt_quick_input_end(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site);\nint rt_ledge_grace(M6809 *c); extern int rt_fly_on, rt_fly_moving; void rt_fly_hold(M6809 *c); void rt_fly_move(M6809 *c);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
+HOOK_DECLS = {'cpu1': 'void rt_ws_hook(M6809 *c, int site);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c); void rt_set_start_area(M6809 *c); void rt_give_life(void); void rt_quick_input(M6809 *c); void rt_quick_input_end(M6809 *c);\n', 'cpu2': 'void rt_ws_hook2(M6809 *c, int site); void rt_end_wall(M6809 *c); void rt_shot_x(M6809 *c);\nint rt_ledge_grace(M6809 *c); extern int rt_fly_on, rt_fly_moving; void rt_fly_hold(M6809 *c); void rt_fly_move(M6809 *c);\nvoid rt_sprite_owner(M6809 *c);\nvoid rt_fence_jump(M6809 *c, int instead); void rt_fence_refuse(M6809 *c);\n'}
 
 def patches_for(cpu):
     return WIDESCREEN.get(cpu, {})

@@ -64,6 +64,7 @@ static int64_t frame_start;
 static char err[256];
 int rt_infinite_lives;
 int rt_infinite_ammo;
+int rt_exit_shots;
 int rt_fly, rt_fly_on, rt_fly_moving;   /* optional: free roam (see rt_fly_move) */
 int rt_quick;        /* optional: quicker controls and a little grace at ledges */
 static uint32_t raw_inputs;
@@ -531,7 +532,8 @@ static void take_snapshot(void) {
     /* main CPU game state (direct page 5600, byte 02): 3 = attract demo, 6 = gameplay (scrolling levels);
        other states are the title and static screens, shown 4:3 in the middle of a widescreen picture */
     { uint8_t st = shared[0x1602]; snap.pillarbox = rt_widescreen && st != 3 && st != 6 && !getenv("NOPILLAR");
-      snap.titleroom = rt_widescreen && st == 2; }   /* intro: control room with the logo */
+      snap.titleroom = rt_widescreen && (st == 2 || st == 4); }   /* the control room: title, high scores and the villain */
+    video_track(&snap, rt_widescreen);
     if (getenv("SCROLLLOG")) fprintf(stderr, "S %ld st=%d x0=%03X,%03X x1=%03X,%03X y0=%02X,%02X tb=%d\n", frame, shared[0x1602], snap.xscroll0[0], snap.xscroll0[1], snap.xscroll1[0], snap.xscroll1[1], snap.yscroll0[0], snap.yscroll0[1], tilebank);
 }
 
@@ -635,6 +637,36 @@ void rt_set_start_area(M6809 *c) {    /* two stories of five areas; the area num
 void rt_give_life(void) {              /* lives left (16C0) is BCD; the next life takes one off again */
     uint8_t *n = &shared[0x16C0];
     if (*n < 0x99) *n = (uint8_t)((*n & 15) == 9 ? *n + 7 : *n + 1);
+}
+void machine_set_exit_shots(int on) { rt_exit_shots = on ? 1 : 0; }
+/* cpu2, looking up the tile at a shot (X): D += its x, as if it were at the original of the scenery drawn there */
+void rt_shot_x(M6809 *c) {
+    int o = c->x & 0x7FFF; int16_t px = 0;
+    if (o < 0x17F0) px = (int16_t)(shared[o + 10] << 8 | shared[o + 11]);
+    uint16_t d = (uint16_t)((c->a << 8 | c->b) + px + video_moved((px >> 4) + 12) * 16);
+    c->a = (uint8_t)(d >> 8); c->b = (uint8_t)d;
+}
+/* cpu2, a shot (X) has just moved, B = it hit something solid. At the end of a level, stop it at the end wall:
+   at the height of the doorway it goes in (it is moved far off and the game removes it), elsewhere it
+   hits the wall (the game's own spark). All the exits are built from the same tiles. */
+void rt_end_wall(M6809 *c) {
+    if (c->b & 1) return;
+    int cam = shared[0x1680] << 8 | shared[0x1681], end = (shared[0x16C8] - 2) << 8 | 0xE0;
+    if (!snap.vram0 || shared[0x16C8] < 3 || cam < end - 0xA0) return;
+    int o = c->x & 0x7FFF; if (o < 0x0400 || o >= 0x1000) return;
+    int16_t vx = (int16_t)(shared[o + 6] << 8 | shared[o + 7]), px = (int16_t)(shared[o + 10] << 8 | shared[o + 11]), py = (int16_t)(shared[o + 12] << 8 | shared[o + 13]);
+    if (vx <= 0) return;
+    int tip = px / 16 + 11, y = 216 - py / 16, wall = 0, door = 0;
+    if (y < 0 || y >= VIDEO_H) return;
+    for (int k = 0; k < 3; k++) {                       /* how many 8-pixel columns of the wall's side lie behind the tip */
+        int t = video_tile(&snap, tip - 8 * k, y), code = t >> 8, attr = t & 0xFF;
+        if (t < 0) break;
+        if (attr == 0x3C || (attr == 0x2C && (code == 0xF0 || code == 0xF3 || (code == 0x00 && door)))) door++;
+        else if (attr == 0x2C && (code == 0x14 || code == 0x10)) wall++;
+        else break;
+    }
+    if (door == 3) { shared[o + 10] = 0x70; shared[o + 11] = 0; }
+    else if (wall >= 2) c->b |= 1;
 }
 void machine_set_infinite_ammo(int on) {
     rt_infinite_ammo = on ? 1 : 0;

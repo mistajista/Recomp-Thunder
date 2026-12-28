@@ -37,6 +37,7 @@ long machine_frame_count(void);
 void machine_set_widescreen(int on);
 void machine_set_free_roam(int on);  /* float through the levels, ignoring everything */
 void machine_set_quick_controls(int on);  /* controls act 2 frames sooner; jumps still count just past a ledge */
+void machine_set_exit_shots(int on);     /* shots go into the exit doorway or hit the wall beside it */
 void machine_set_infinite_ammo(int on);  /* shooting uses up no bullets, pistol or machine gun */
 void machine_set_infinite_lives(int on);  /* dying no longer uses up a life */
 void machine_set_no_slowdown(int on);  /* keep full speed when the arcade board would have slowed down */
