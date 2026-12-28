@@ -13,7 +13,7 @@ repository or in the downloads.
 
 ## Playing
 
-Download the zip from [Releases](https://github.com/mistajista/RT-Recomp/releases), unpack it, run
+Download the zip from [Releases](https://github.com/mistajista/Recomp-Thunder/releases), unpack it, run
 `RecompThunder.exe` (64-bit Windows 10 or 11) and tell it where your ROMs are. Windows may warn about an
 unknown publisher, because the program isn't signed.
 
