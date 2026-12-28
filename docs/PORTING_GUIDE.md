@@ -55,7 +55,8 @@ picks the case.
   doubt later.
 - **Everything is deterministic.** The machine takes the settings and one word of input per frame, and nothing
   else: no clock, no random numbers from outside. So a list of inputs replays a session exactly.
-- **Record every session.** The game writes `input_log.txt` with the settings and each change of input.
+- **Record every session.** The game keeps a log of the settings and each change of input. It stays in memory,
+  and the settings menu can save it to `input_log.txt` even after something has gone wrong.
   "The door on level 5 is wrong" becomes a replay that stops on the right frame.
 - **Compare checksums, not impressions.** `runtime/headless.c` replays logs with no window and can print a
   checksum of memory for each frame. After any change that shouldn't alter the game, replay every log and

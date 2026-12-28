@@ -52,7 +52,7 @@ void bindings_defaults(void) {
         {SDL_GAMEPAD_BUTTON_BACK, PAD_NONE}, {SDL_GAMEPAD_BUTTON_START, PAD_NONE} };
     memcpy(settings.key, k, sizeof k); memcpy(settings.pad, p, sizeof p);
 }
-/* back to how the arcade board plays and looks; leaves the controls, fullscreen, the launcher and the ROMs alone */
+/* back to how the arcade board plays and looks; leaves the controls, fullscreen, the launcher, the input log and the ROMs alone */
 static void arcade_defaults(void) {
     settings.widescreen = 0; settings.square_pixels = 0; settings.crt = 0;
     settings.quick_controls = 0; settings.fence_fix = 0; settings.exit_shots = 0;
@@ -61,7 +61,7 @@ static void arcade_defaults(void) {
 }
 /* a first run starts as the arcade board does */
 void settings_defaults(void) {
-    arcade_defaults(); settings.fullscreen = 0; settings.launcher = 1; settings.rom_path[0] = 0;
+    arcade_defaults(); settings.fullscreen = 0; settings.launcher = 1; settings.input_log = 0; settings.rom_path[0] = 0;
     bindings_defaults();
 }
 
@@ -124,6 +124,7 @@ void settings_load(void) {
     while (fgets(line, sizeof line, f)) {
         if (line[0] == '#' || sscanf(line, " %63[^=]=%1099[^\r\n]", name, val) != 2) continue;
         if (!strcmp(name, "rom_path")) SDL_strlcpy(settings.rom_path, val, sizeof settings.rom_path);
+        else if (!strcmp(name, "input_log")) settings.input_log = atoi(val) != 0;
         else if (!strcmp(name, "launcher")) settings.launcher = atoi(val) != 0;
         else if (!strcmp(name, "widescreen")) settings.widescreen = atoi(val) != 0;
         else if (!strcmp(name, "square_pixels")) settings.square_pixels = atoi(val) != 0;
@@ -154,6 +155,7 @@ void settings_save(void) {
     fprintf(f, "# where the ROMs are (a folder or a zip), and 1 = show the launcher first\n");
     if (settings.rom_path[0]) fprintf(f, "rom_path=%s\n", settings.rom_path);
     fprintf(f, "launcher=%d\n", settings.launcher);
+    fprintf(f, "# 1 = write input_log.txt (settings and buttons pressed), to send with a bug report\ninput_log=%d\n", settings.input_log);
     fprintf(f, "widescreen=%d\nsquare_pixels=%d\nfullscreen=%d\n", settings.widescreen, settings.square_pixels, settings.fullscreen);
     fprintf(f, "# 1 = controls act sooner and jumps still count just past a ledge, 0 = as the arcade board\nquick_controls=%d\n", settings.quick_controls);
     fprintf(f, "# CRT filter: 0 = off, 1 = scanlines, 2 = arcade monitor, 3 = curved monitor\ncrt_filter=%d\n", settings.crt);
@@ -173,7 +175,7 @@ void settings_save(void) {
 
 /* ---------------- the menu ---------------- */
 enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_ARCADE };
-enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_QUICK, I_FENCE, I_EXIT, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_DEFAULTS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
+enum { I_SCREEN, I_PIXELS, I_CRT, I_FULL, I_QUICK, I_FENCE, I_EXIT, I_START, I_LIVES, I_AMMO, I_INVINC, I_ROAM, I_ARCADE, I_CONTROLS, I_LAUNCH, I_LOG, I_DEFAULTS, I_RESET, I_QUIT, I_CLOSE, I_MAIN_N };
 enum { D_BACK = NDIPS - 1, D_N };      /* arcade page: every switch but the last in the list (INVINCIBLE, on the main page) */
 enum { C_ROW0, C_DEFAULTS = C_ROW0 + A_COUNT, C_BACK, C_N };
 static int open_, page, sel, col, capture;   /* col: 0,1 = keys, 2,3 = pad buttons */
@@ -188,6 +190,7 @@ static int main_change(int dir) {
     if (sel == I_SCREEN) { settings.widescreen = !settings.widescreen; return M_WIDESCREEN; }
     if (sel == I_PIXELS) { settings.square_pixels = !settings.square_pixels; settings_save(); return 0; }
     if (sel == I_CRT) { settings.crt = (settings.crt + (dir < 0 ? 3 : 1)) % 4; settings_save(); return 0; }
+    if (sel == I_LOG) { settings.input_log = !settings.input_log; settings_save(); note = settings.input_log ? "SAVES THIS GAME FOR BUG REPORTS" : NULL; return M_LOG; }
     if (sel == I_LAUNCH) { settings.launcher = !settings.launcher; settings_save(); return 0; }
     if (sel == I_FULL) { settings.fullscreen = !settings.fullscreen; return M_FULLSCREEN; }
     if (sel == I_START) { settings.start_area = (settings.start_area - 1 + (dir < 0 ? 9 : 1)) % 10 + 1; note = "APPLIES FROM THE NEXT GAME"; return M_START; }
@@ -320,6 +323,7 @@ void menu_draw(uint32_t *fb, int w, int h) {
             case I_ARCADE: lab = "ARCADE SWITCHES"; break;
             case I_CONTROLS: lab = "CONTROLS"; break;
             case I_LAUNCH: lab = "LAUNCHER AT START"; val = settings.launcher ? "ON" : "OFF"; break;
+            case I_LOG: lab = "INPUT LOG"; val = settings.input_log ? "ON" : "OFF"; break;
             case I_DEFAULTS: lab = "ARCADE DEFAULTS"; val = sure ? "SURE?" : ""; break;
             case I_RESET: lab = "RESET GAME"; break;
             case I_QUIT: lab = "QUIT"; break;

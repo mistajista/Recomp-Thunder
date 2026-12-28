@@ -11,6 +11,7 @@ enum { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_SHOOT, A_JUMP, A_COIN, A_START, A_COUNT 
 
 typedef struct {
     char rom_path[1024];                     /* the player's ROMs: a folder or a zip (UTF-8) */
+    int input_log;                           /* write input_log.txt, for bug reports */
     int launcher;                            /* show the launcher window at the start */
     int widescreen, square_pixels, fullscreen;
     int free_roam;                           /* float through the levels (not saved: always starts off) */
@@ -34,7 +35,7 @@ void settings_save(void);
 void bindings_defaults(void);
 
 /* what the caller must do after a menu input */
-enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_LIVES = 512, M_QUICK = 1024, M_ROAM = 2048, M_AMMO = 4096, M_EXIT = 8192 };
+enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_LIVES = 512, M_QUICK = 1024, M_ROAM = 2048, M_AMMO = 4096, M_EXIT = 8192, M_LOG = 16384 };
 enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_CLEAR };
 
 void menu_open(void);

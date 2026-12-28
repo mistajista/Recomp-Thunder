@@ -15,6 +15,7 @@
  */
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "machine.h"
@@ -31,18 +32,33 @@
 
 static SDL_Gamepad *pads[2];
 
-/* Input recording: the machine is deterministic, so this file replays a whole session exactly
-   (headless <roms> <frames> <dump_every> input_log.txt). Restarted on reset. */
-static FILE *input_log;
+/* The session's inputs, for bug reports: replays it exactly (headless <roms> <frames> <dump_every> input_log.txt).
+   Always kept in memory, from the last reset on; written to input_log.txt only while INPUT LOG is on in the settings,
+   which can be switched on after something went wrong: what has been played so far is then saved too */
+static char *log_text; static size_t log_n, log_cap;
+static FILE *log_file;
 static uint32_t last_logged = 0xFFFFFFFF;
 #define widescreen settings.widescreen
-static void input_log_open(void) {
+static void log_put(const char *f, ...) {
+    char b[128]; va_list a; va_start(a, f); int k = SDL_vsnprintf(b, sizeof b, f, a); va_end(a);
+    if (k <= 0 || k >= (int)sizeof b || log_n + k > 16u << 20) return;
+    if (log_n + k > log_cap) { size_t c = log_cap * 2 + 65536; char *p = SDL_realloc(log_text, c); if (!p) return; log_text = p; log_cap = c; }
+    memcpy(log_text + log_n, b, k); log_n += k;
+    if (log_file) { fwrite(b, 1, k, log_file); fflush(log_file); }
+}
+static void log_switch(void) {      /* follow the setting */
+    if (!settings.input_log) { if (log_file) fclose(log_file); log_file = NULL; return; }
+    if (log_file) return;
     char path[1100];
     SDL_snprintf(path, sizeof path, "%sinput_log.txt", SDL_GetBasePath() ? SDL_GetBasePath() : "");
-    if (input_log) fclose(input_log);
-    input_log = fopen(path, "w");
-    if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\nL %d\nJ %d\nV %d\nB %d\nE %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, 1, settings.infinite_lives, settings.quick_controls, settings.free_roam, settings.infinite_ammo, settings.exit_shots);   /* replays need the same mode and DIP switches */
-    last_logged = 0xFFFFFFFF;
+    if ((log_file = fopen(path, "w"))) { fwrite(log_text, 1, log_n, log_file); fflush(log_file); }
+}
+static void input_log_open(void) {  /* a new session: replays need the same mode and DIP switches */
+    if (log_file) fclose(log_file);
+    log_file = NULL; log_n = 0; last_logged = 0xFFFFFFFF;
+    log_put("W %d\nD %02X %02X\nF %d\nS %d\nO %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, 1);
+    log_put("L %d\nJ %d\nV %d\nB %d\nE %d\n", settings.infinite_lives, settings.quick_controls, settings.free_roam, settings.infinite_ammo, settings.exit_shots);
+    log_switch();
 }
 /* ---- timing.txt: late screen updates and what the time went on. Kept in memory while playing, written at the end */
 #ifdef TIMING_LOG
@@ -70,8 +86,8 @@ static void timing_write(SDL_Renderer *ren, double ema, int locked) {
 #define TIMING(...)
 #endif
 static void run_frame_logged(uint32_t bits, float *audio) {
-    if (bits != last_logged && input_log) {
-        fprintf(input_log, "%ld %x\n", machine_frame_count(), bits); fflush(input_log);
+    if (bits != last_logged) {
+        log_put("%ld %x\n", machine_frame_count(), bits);
         last_logged = bits;
     }
     machine_set_inputs(bits);
@@ -387,37 +403,38 @@ int main(int argc, char **argv) {
             if (r & M_QUIT) running = false;
             if (r & M_ROAM) {
                 machine_set_free_roam(settings.free_roam);
-                if (input_log) { fprintf(input_log, "V %ld %d\n", machine_frame_count(), settings.free_roam); fflush(input_log); }
+                log_put("V %ld %d\n", machine_frame_count(), settings.free_roam);
             }
             if (r & M_QUICK) {
                 machine_set_quick_controls(settings.quick_controls);
-                if (input_log) { fprintf(input_log, "J %ld %d\n", machine_frame_count(), settings.quick_controls); fflush(input_log); }
+                log_put("J %ld %d\n", machine_frame_count(), settings.quick_controls);
             }
             if (r & M_EXIT) {
                 machine_set_exit_shots(settings.exit_shots);
-                if (input_log) { fprintf(input_log, "E %ld %d\n", machine_frame_count(), settings.exit_shots); fflush(input_log); }
+                log_put("E %ld %d\n", machine_frame_count(), settings.exit_shots);
             }
             if (r & M_AMMO) {
                 machine_set_infinite_ammo(settings.infinite_ammo);
-                if (input_log) { fprintf(input_log, "B %ld %d\n", machine_frame_count(), settings.infinite_ammo); fflush(input_log); }
+                log_put("B %ld %d\n", machine_frame_count(), settings.infinite_ammo);
             }
             if (r & M_LIVES) {
                 machine_set_infinite_lives(settings.infinite_lives);
-                if (input_log) { fprintf(input_log, "L %ld %d\n", machine_frame_count(), settings.infinite_lives); fflush(input_log); }
+                log_put("L %ld %d\n", machine_frame_count(), settings.infinite_lives);
             }
             if (r & M_START) {
                 machine_set_start_area(settings.start_area);
-                if (input_log) { fprintf(input_log, "S %ld %d\n", machine_frame_count(), settings.start_area); fflush(input_log); }
+                log_put("S %ld %d\n", machine_frame_count(), settings.start_area);
             }
             if (r & M_FENCE) {
                 machine_set_fence_fix(settings.fence_fix);
-                if (input_log) { fprintf(input_log, "F %ld %d\n", machine_frame_count(), settings.fence_fix); fflush(input_log); }
+                log_put("F %ld %d\n", machine_frame_count(), settings.fence_fix);
             }
             if (r & M_DIPS) {
                 machine_set_dips(settings.dswa, settings.dswb);
-                if (input_log) { fprintf(input_log, "D %ld %02X %02X\n", machine_frame_count(), settings.dswa, settings.dswb); fflush(input_log); }
+                log_put("D %ld %02X %02X\n", machine_frame_count(), settings.dswa, settings.dswb);
             }
             if (r & M_FULLSCREEN) SDL_SetWindowFullscreen(win, settings.fullscreen != 0);
+            if (r & M_LOG) log_switch();
             redraw = true;
             if (r & (M_WIDESCREEN | M_RESET)) {
                 machine_set_widescreen(widescreen); machine_reset(); input_log_open(); have_ahead = false;
@@ -566,7 +583,7 @@ int main(int argc, char **argv) {
     if (ahead.thread) { ahead.quit = true; SDL_SignalSemaphore(ahead.go); SDL_WaitThread(ahead.thread, NULL); }
     TIMING(timing_write(ren, present_ema_ns, locked);)
     if (audio) SDL_DestroyAudioStream(audio);
-    if (input_log) fclose(input_log);
+    if (log_file) fclose(log_file);
     SDL_Quit();
     return 0;
 }

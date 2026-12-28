@@ -26,7 +26,9 @@ launcher.
 
 - Boots, plays and sounds like the arcade game (YM2151 music, CUS30 wavetable, 63701X voice).
 - Smooth frame pacing locked to the display (60 / 120 / 180 / 240 Hz), with adaptive audio resampling.
-- Deterministic: every session records `input_log.txt`, which replays frame-exactly headless.
+- Deterministic: with INPUT LOG on in the settings menu, a session's inputs are saved in `input_log.txt`,
+  which replays it frame-exactly headless. It can be switched on after something went wrong: the log is
+  always kept in memory, and what was played before is saved too. Please attach it to bug reports.
 - Every recompiled 6809 instruction is cross-checked against an independent interpreter
   (`runtime/difftest6809.c`).
 - Starts exactly as the arcade board: 4:3, no extras. Everything else is an option.
