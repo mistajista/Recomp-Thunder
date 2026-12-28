@@ -7,8 +7,20 @@ instruction by instruction, then run together on a re-implementation of the boar
 sound hardware.
 
 **This repository contains no Namco code or data.** You need your own dump of the arcade ROMs
-(MAME set `rthunder`, rev 3). The recompiled C (`build/`), the disassembly listings and any
-built executables are derived from those ROMs and are deliberately excluded (see `.gitignore`).
+(MAME set `rthunder`, rev 3). The game is translated from them and compiled in memory each time it
+starts, on your own PC, which takes a fraction of a second. No translated game code is in this
+repository or in the downloads.
+
+## Playing
+
+Download the zip from [Releases](https://github.com/mistajista/RT-Recomp/releases), unpack it, run
+`RecompThunder.exe` (64-bit Windows 10 or 11) and tell it where your ROMs are. Windows may warn about an
+unknown publisher, because the program isn't signed.
+
+The launcher takes a folder, or a zip such as MAME's `rthunder.zip`. Chips are recognised by their
+contents, so file names don't matter; it must be revision 3. The place is remembered, and a `roms` folder
+or `rthunder.zip` next to the program is found by itself. A path given as the first argument skips the
+launcher.
 
 ## Status
 
@@ -30,11 +42,13 @@ built executables are derived from those ROMs and are deliberately excluded (see
 
 ## How it works
 
-1. `tools/dis6809.py`, `tools/dis6301.py` trace the code from the reset/interrupt vectors,
-   resolve ~160 jump tables (including tables of tables), and model the MCU BIOS's task block
-   to resolve its handler calls.
-2. `tools/gen6809.py`, `tools/gen6301.py` emit one `case` per original instruction inside a
-   dispatch loop per CPU. The original stack, jump tables and interrupt returns therefore behave
+1. During development, `tools/dis6809.py` and `tools/dis6301.py` traced the code from the
+   reset/interrupt vectors, resolving ~160 jump tables (including tables of tables) and modelling the
+   MCU BIOS's task block to resolve its handler calls. `tools/mkgamedata.py` keeps only the result:
+   the addresses at which instructions start (`runtime/gamedata.h`), with our own patches.
+2. At the start of the program, `runtime/gamecode.c` turns the instructions at those addresses in
+   your ROMs into C, one `case` per original instruction inside a dispatch loop per CPU, and
+   [TinyCC](https://github.com/TinyCC/tinycc) compiles that into memory. The original stack, jump tables and interrupt returns therefore behave
    exactly as on the board, and every instruction is a point where a CPU can yield.
 3. `runtime/` provides the CPU helpers (flags, interrupts, HD63701 timer — following MAME's
    cores), the board (`machine.c`), video (`video.c`), audio (`sound.cpp`) and the SDL3 front end.
@@ -43,34 +57,20 @@ built executables are derived from those ROMs and are deliberately excluded (see
 
 ## Building
 
-Requires Python 3, a C/C++ compiler, SDL3 and [ymfm](https://github.com/aaronsgiles/ymfm).
+Requires MinGW-w64, the SDL3 MinGW development package, and checkouts of
+[ymfm](https://github.com/aaronsgiles/ymfm) and [TinyCC](https://github.com/TinyCC/tinycc)
+(commit `ec246b3` was used). No ROMs are needed to build.
 
 ```sh
-ROMS="path/to/rthunder"            # your own ROM dump
-python3 tools/gen6809.py cpu1 "$ROMS" build
-python3 tools/gen6809.py cpu2 "$ROMS" build
-python3 tools/gen6301.py "$ROMS" build
+tools/build_windows.sh <SDL3>/x86_64-w64-mingw32 <ymfm> <tinycc> out
 ```
 
-Windows build, cross-compiled with MinGW-w64 (SDL3 MinGW dev package):
+After changing a tracer or `tools/patches.py`, make `runtime/gamedata.h` again from your ROMs with
+`python3 tools/mkgamedata.py "$ROMS" runtime/gamedata.h`. `tools/gen6809.py` and `tools/gen6301.py` are the
+original translators, which write the C to files for reading; `tools/check_gamecode.py` checks that the
+one in the program writes exactly the same.
 
-```sh
-CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++
-SDL=<SDL3>/x86_64-w64-mingw32 Y=<ymfm>/src
-$CC -O1 -Iruntime -c build/cpu1_rec.c build/cpu2_rec.c build/mcu_rec.c   # large; ~1 min each
-$CC -O2 -Iruntime -c runtime/machine.c runtime/video.c runtime/romset.c
-$CC -O2 -Iruntime -I$SDL/include -c runtime/main_sdl.c runtime/menu.c runtime/crt.c runtime/launcher.c
-x86_64-w64-mingw32-windres -Iruntime runtime/app.rc app.o
-$CXX -O2 -std=c++17 -I$Y -Iruntime -c runtime/sound.cpp $Y/ymfm_opm.cpp
-$CXX -o RecompThunder.exe main_sdl.o menu.o crt.o launcher.o romset.o app.o machine.o video.o sound.o ymfm_opm.o cpu1_rec.o cpu2_rec.o mcu_rec.o \
-     -L$SDL/lib -lSDL3 -lole32 -luuid -lshell32 -lcomctl32 -lgdi32 -mwindows -static-libgcc -static-libstdc++
-```
-
-The launcher asks for your ROMs when the game starts: a folder, or a zip such as MAME's `rthunder.zip`.
-Chips are recognised by their contents, so file names don't matter; it must be revision 3. The place is
-remembered, and a `roms` folder or `rthunder.zip` next to the executable is found by itself. A path given
-as the first argument skips the launcher. The launcher's picture and
-the icon are our own (`tools/launcher_art.py`).
+The launcher's picture and the icon are our own (`tools/launcher_art.py`).
 
 `runtime/headless.c` builds the same machine without a window for testing: it writes
 frames and audio and can replay an `input_log.txt`.
@@ -86,6 +86,8 @@ F4 arcade / square pixels · F5 16:9 / 4:3 · F11 fullscreen · F6 CRT filter ·
 - Made by mistajista (ideas, direction, play-testing) together with Claude, Anthropic's AI (code and artwork).
 - Hardware behaviour follows MAME's BSD-3-Clause sources — see `third_party/MAME-NOTICE.txt`.
 - YM2151 emulation: ymfm by Aaron Giles (BSD-3-Clause) — `third_party/ymfm-LICENSE.txt`.
+- TinyCC (LGPL 2.1), used as a separate library, `libtcc.dll` — `third_party/TinyCC-LICENSE.txt`.
+- winpthreads from mingw-w64 (MIT/BSD) — `third_party/winpthreads-LICENSE.txt`.
 - SDL3 (zlib licence) — `third_party/SDL3-LICENSE.txt`.
 - *Rolling Thunder* is © Namco (now Bandai Namco). This project is not affiliated with or endorsed by
   them and includes none of their code, graphics or audio.

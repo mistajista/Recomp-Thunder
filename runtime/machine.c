@@ -36,9 +36,7 @@
 #undef D
 #undef setD
 
-void cpu1_run(M6809 *c);
-void cpu2_run(M6809 *c);
-void mcu_run(M6301 *c);
+#include "gamecode.h"      /* cpu1_run, cpu2_run, mcu_run: built from the ROMs at the start */
 
 #define CYCLES_PER_FRAME 25344                 /* 1.536 MHz / 60.606 Hz */
 #define VBLANK_AT (CYCLES_PER_FRAME * 240 / 264)
@@ -372,6 +370,7 @@ const char *machine_init(const char *rompath) {
     }
     LOAD("rt1-1.3r", proms, 0x200); LOAD("rt1-2.3s", proms + 0x200, 0x200);
     LOAD("rt1-3.4v", proms + 0x400, 0x800); LOAD("rt1-4.5v", proms + 0xC00, 0x800); LOAD("rt1-5.6u", proms + 0x1400, 0x20);
+    { const char *e = gamecode_build(); if (e) return e; }
     romset_free();
     VideoRoms vr = { gfx_t0a, gfx_t0b, gfx_t1a, gfx_t1b, gfx_spr, proms, proms + 0x200, proms + 0x400, proms + 0xC00, proms + 0x1400 };
     video_init(&vr);
