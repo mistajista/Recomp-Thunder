@@ -25,7 +25,7 @@ launcher.
 ## Status
 
 - Boots, plays and sounds like the arcade game (YM2151 music, CUS30 wavetable, 63701X voice).
-- Smooth frame pacing locked to the display (60 / 120 Hz), with adaptive audio resampling.
+- Smooth frame pacing locked to the display (60 / 120 / 180 / 240 Hz), with adaptive audio resampling.
 - Deterministic: every session records `input_log.txt`, which replays frame-exactly headless.
 - Every recompiled 6809 instruction is cross-checked against an independent interpreter
   (`runtime/difftest6809.c`).
@@ -42,6 +42,9 @@ launcher.
 - Planned: mod hooks.
 
 ## How it works
+
+For the longer story, including what went wrong and how to do this with another game, see
+[docs/PORTING_GUIDE.md](docs/PORTING_GUIDE.md).
 
 1. During development, `tools/dis6809.py` and `tools/dis6301.py` traced the code from the
    reset/interrupt vectors, resolving ~160 jump tables (including tables of tables) and modelling the
