@@ -59,9 +59,9 @@ static void arcade_defaults(void) {
     settings.start_area = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.free_roam = 0;
     settings.dswa = 0xFF; settings.dswb = 0xFF;       /* factory switches, invincibility off */
 }
+/* a first run starts as the arcade board does */
 void settings_defaults(void) {
-    settings.widescreen = 1; settings.square_pixels = 0; settings.fullscreen = 0; settings.fence_fix = 0; settings.start_area = 1; settings.no_slowdown = 1; settings.infinite_lives = 0; settings.infinite_ammo = 0; settings.crt = 0; settings.exit_shots = 0; settings.launcher = 1; settings.rom_path[0] = 0; settings.quick_controls = 0; settings.free_roam = 0;
-    settings.dswa = 0xFF; settings.dswb = 0xFF;
+    arcade_defaults(); settings.fullscreen = 0; settings.launcher = 1; settings.rom_path[0] = 0;
     bindings_defaults();
 }
 

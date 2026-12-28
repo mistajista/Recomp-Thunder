@@ -29,6 +29,7 @@ launcher.
 - Deterministic: every session records `input_log.txt`, which replays frame-exactly headless.
 - Every recompiled 6809 instruction is cross-checked against an independent interpreter
   (`runtime/difftest6809.c`).
+- Starts exactly as the arcade board: 4:3, no extras. Everything else is an option.
 - True 16:9 widescreen (F5): the extra columns and sprites are drawn by re-running the game's own
   drawing code on a copy of the CPU, so game logic and timing are untouched. The title's control
   room is widened band by band (also on the splash screens between areas), a level's end walls
