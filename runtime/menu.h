@@ -13,7 +13,6 @@ typedef struct {
     char rom_path[1024];                     /* the player's ROMs: a folder or a zip (UTF-8) */
     int launcher;                            /* show the launcher window at the start */
     int widescreen, square_pixels, fullscreen;
-    int no_slowdown;                         /* keep full speed in busy scenes */
     int free_roam;                           /* float through the levels (not saved: always starts off) */
     int quick_controls;                      /* controls act sooner, ledges are forgiving */
     int crt;                                 /* CRT filter: 0 off, 1 scanlines, 2 arcade monitor, 3 curved monitor */
@@ -35,7 +34,7 @@ void settings_save(void);
 void bindings_defaults(void);
 
 /* what the caller must do after a menu input */
-enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_SPEED = 256, M_LIVES = 512, M_QUICK = 1024, M_ROAM = 2048, M_AMMO = 4096, M_EXIT = 8192 };
+enum { M_NONE = 0, M_CLOSE = 1, M_RESET = 2, M_QUIT = 4, M_WIDESCREEN = 8, M_FULLSCREEN = 16, M_DIPS = 32, M_FENCE = 64, M_START = 128, M_LIVES = 512, M_QUICK = 1024, M_ROAM = 2048, M_AMMO = 4096, M_EXIT = 8192 };
 enum { NAV_UP, NAV_DOWN, NAV_LEFT, NAV_RIGHT, NAV_OK, NAV_BACK, NAV_CLEAR };
 
 void menu_open(void);

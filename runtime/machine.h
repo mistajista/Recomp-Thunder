@@ -40,7 +40,7 @@ void machine_set_quick_controls(int on);  /* controls act 2 frames sooner; jumps
 void machine_set_exit_shots(int on);     /* shots go into the exit doorway or hit the wall beside it */
 void machine_set_infinite_ammo(int on);  /* shooting uses up no bullets, pistol or machine gun */
 void machine_set_infinite_lives(int on);  /* dying no longer uses up a life */
-void machine_set_no_slowdown(int on);  /* keep full speed when the arcade board would have slowed down */
+void machine_set_no_slowdown(int on);  /* always on in the game; off only to replay old recordings */
 void machine_set_start_area(int area);  /* 1-10: where a new game begins */
 void machine_set_fence_fix(int on);   /* no ledge jumps from behind fences (changes gameplay, takes effect at once) */
 int machine_widescreen(void);
