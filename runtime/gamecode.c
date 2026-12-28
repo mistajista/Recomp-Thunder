@@ -313,7 +313,9 @@ static int load(const char *name, uint32_t size, int at, uint32_t from, uint32_t
     const uint8_t *r = romset_get(name, size); if (!r) return 0;
     memcpy(mem + at, r + from, n); return 1;
 }
-char *gamecode_translate(const char *cpu, char *err, int es) {
+/* direct: jump through a table of labels instead of a switch, which TinyCC turns into a search */
+static uint16_t where[3][0x10000];                             /* pc -> number of the label */
+static char *translate(const char *cpu, char *err, int es, int direct) {
     int w = !strcmp(cpu, "cpu1") ? 0 : !strcmp(cpu, "cpu2") ? 1 : 2, ok, n = 0;
     const uint16_t (*map)[2] = w == 0 ? cpu1_map : w == 1 ? cpu2_map : mcu_map; const Patch *pt = w == 0 ? cpu1_patch : w == 1 ? cpu2_patch : NULL;
     static Insn ins[16384]; static uint8_t start[0x10000]; Text t = { 0 };
@@ -331,12 +333,17 @@ char *gamecode_translate(const char *cpu, char *err, int es) {
     put(&t, w == 2 ? "void mcu_run(M6301 *c) {\n" : "%s\nvoid %s_run(M6809 *c) {\n    uint16_t ea; (void)ea;\n", w == 0 ? cpu1_decl : cpu2_decl, cpu);
     put(&t, "dispatch:\n    if (c->cyc >= c->budget || c->halted) return;\n");
     put(&t, w == 2 ? "    if (m6301_take_interrupts(c)) goto dispatch;\n" : "    { int n = take_interrupts(c); if (n) { c->cyc += n; goto dispatch; } }\n");
-    put(&t, "    switch (c->pc) {\n");
+    if (direct) {
+        put(&t, "    {\n    static void *const lab[] = { &&bad");
+        memset(where[w], 0, sizeof where[w]);
+        for (int k = 0; k < n; k++) { put(&t, ",%s&&L%04X", k % 12 ? "" : "\n", ins[k].addr); where[w][ins[k].addr] = (uint16_t)(k + 1); }
+        put(&t, " };\n    static const uint16_t *const where = (const uint16_t *)0x%llXull;\n    goto *lab[where[c->pc]];\n", (unsigned long long)(uintptr_t)where[w]);
+    } else put(&t, "    switch (c->pc) {\n");
     for (int k = 0; k < n; k++) {
         const Insn *i = &ins[k]; Str b; int cy, end; uint16_t nxt = (uint16_t)(i->addr + i->size);
         if (!(w == 2 ? gen01(i, &b, &cy, &end) : gen09(i, &b, &cy, &end))) FAIL(i->addr);
         const Patch *p = pt; while (p && p->sw && p->addr != i->addr) p++;
-        put(&t, "    case 0x%04X:\n", i->addr);
+        put(&t, direct ? "    L%04X:\n" : "    case 0x%04X:\n", i->addr);
         if (p && p->sw) {
             if (p->kind == 'p') put(&t, "        { if (%s) { %s } %s }\n", p->sw, p->code, b.s);
             else if (p->kind == 'c') put(&t, "        { if (%s) { %s } else { %s } }\n", p->sw, p->code, b.s);
@@ -352,9 +359,10 @@ char *gamecode_translate(const char *cpu, char *err, int es) {
         else if (k + 1 < n && ins[k + 1].addr == nxt) put(&t, "        if (c->cyc >= c->budget || %s(c)) { c->pc = 0x%04X; goto dispatch; }\n", w == 2 ? "m6301_int_pending" : "INT_PENDING", nxt);
         else put(&t, "        c->pc = 0x%04X; goto dispatch;\n", nxt);
     }
-    put(&t, "    default:\n        c->bad_pc(c); return;\n    }\n}\n");
+    put(&t, "    %s:\n        c->bad_pc(c); return;\n    }\n}\n", direct ? "bad" : "default");
     return t.p;
 }
+char *gamecode_translate(const char *cpu, char *err, int es) { return translate(cpu, err, es, 0); }
 
 /* ---------------- compile ---------------- */
 void (*cpu1_run)(M6809 *c), (*cpu2_run)(M6809 *c), (*mcu_run)(M6301 *c);
@@ -368,12 +376,14 @@ IMPORTS(DI)
 void rt_ws_hook(M6809 *, int); void rt_ws_hook2(M6809 *, int); void rt_fence_jump(M6809 *, int); void rt_fence_refuse(M6809 *); void rt_give_life(void);
 void rt_quick_input(M6809 *); void rt_quick_input_end(M6809 *); void rt_set_start_area(M6809 *); void rt_end_wall(M6809 *); void rt_shot_x(M6809 *);
 void rt_fly_hold(M6809 *); void rt_fly_move(M6809 *); int rt_ledge_grace(M6809 *); void rt_sprite_owner(M6809 *);
+#define AH(n) { #n, (void *)n },
+static const Helper helpers6809[] = { HELPERS6809(AH) { 0, 0 } };
 static char cerr_[300];
 static void on_error(void *u, const char *m) { (void)u; if (!cerr_[0] && !strstr(m, "warning")) snprintf(cerr_, sizeof cerr_, "%s", m); }
 static const char types[] = "typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t;\n"
     "typedef int int32_t; typedef unsigned uint32_t; typedef long long int64_t; typedef unsigned long long uint64_t;\n";
-static void *compile(const char *cpu, const char *head, const char **error) {
-    static char msg[700]; char err[300] = ""; char *body = gamecode_translate(cpu, err, sizeof err);
+static void *compile(const char *cpu, const char *head, const Helper *help, const char **error) {
+    static char msg[700]; char err[300] = ""; char *body = translate(cpu, err, sizeof err, 1);
     if (!body) { snprintf(msg, sizeof msg, "%s", err); *error = msg; return NULL; }
     Text t = { 0 }; char *fn = strstr(body, "\nvoid "); while (fn && strncmp(fn + 6 + strlen(cpu), "_run(", 5)) fn = strstr(fn + 1, "\nvoid ");
     int decl = fn ? (int)(fn - body) : 0;
@@ -387,6 +397,7 @@ static void *compile(const char *cpu, const char *head, const char **error) {
         tcc_set_error_func(s, NULL, on_error); tcc_set_options(s, "-nostdlib -nostdinc -w"); tcc_set_output_type(s, TCC_OUTPUT_MEMORY);
 #define AF(n) tcc_add_symbol(s, #n, (void *)n);
         IMPORTF(AF)
+        for (; help->name; help++) tcc_add_symbol(s, help->name, help->fn);
         if (!tcc_compile_string(s, t.p) && !tcc_relocate(s)) f = tcc_get_symbol(s, name);
         /* s is kept: it owns the memory the code runs from */
     }
@@ -397,7 +408,7 @@ static void *compile(const char *cpu, const char *head, const char **error) {
 const char *gamecode_build(void) {
     const char *e = NULL;
     if (cpu1_run) return NULL;
-    void *a = compile("cpu1", cpu6809_text, &e), *b = a ? compile("cpu2", cpu6809_text, &e) : NULL, *m = b ? compile("mcu", cpu6301_text, &e) : NULL;
+    void *a = compile("cpu1", cpu6809_text, helpers6809, &e), *b = a ? compile("cpu2", cpu6809_text, helpers6809, &e) : NULL, *m = b ? compile("mcu", cpu6301_text, helpers6301, &e) : NULL;
     if (!m) return e;
     cpu1_run = (void (*)(M6809 *))a; cpu2_run = (void (*)(M6809 *))b; mcu_run = (void (*)(M6301 *))m;
     return NULL;

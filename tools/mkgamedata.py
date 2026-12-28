@@ -2,7 +2,8 @@
 """Writes runtime/gamedata.h: what runtime/gamecode.c needs to translate the player's ROMs.
  - where the code is: runs of instruction start addresses found by tracing (addresses only, no code)
  - the switchable patches of patches.py
- - the text of cpu6809.h / cpu6301.h, compiled together with the translated code
+ - the declarations of cpu6809.h / cpu6301.h, compiled together with the translated code. The helper functions
+   themselves stay in the program (TinyCC would make slow code of them): only the smallest become macros
 usage: python3 tools/mkgamedata.py <rom_dir> runtime/gamedata.h       (needed after changing any of these)"""
 import sys, os, re, tempfile, io, contextlib
 H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H)
@@ -17,6 +18,18 @@ def runs(sizes):                            # {addr: size} -> [(start, end)] eac
         out.append((s, a & 0xFFFF))
     return out
 def cstr(s): return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+# TinyCC never folds a function into its caller, so what is used most is written out in place
+MACROS = {
+ 'cpu6809': '#define RD8(c, a) ((c)->rd((c), (uint16_t)(a)))\n#define WR8(c, a, v) ((c)->wr((c), (uint16_t)(a), (uint8_t)(v)))\n',
+ 'cpu6301': '#define m6301_int_pending(c) (!((c)->cc & F_I) && (m6301_int_pending)(c))\n' }
+def helpers(text):                          # static inline functions -> prototypes, and their names
+    names = []; out = []; i = 0
+    for m in re.finditer(r'static inline ([\w ]+?)\s*\b(\w+)\s*\(([^)]*)\)\s*\{', text):
+        assert m.start() >= i; k, d = m.end(), 1
+        while d: d += {'{': 1, '}': -1}.get(text[k], 0); k += 1
+        out.append(text[i:m.start()]); names.append(m.group(2)); out.append(f'{m.group(1)} {m.group(2)}({m.group(3)});'); i = k
+    return ''.join(out) + text[i:], names
 
 def main():
     roms, dst = sys.argv[1:3]; tmp = tempfile.mkdtemp(); o = []
@@ -37,6 +50,8 @@ def main():
     for h in ('cpu6809', 'cpu6301'):
         t = open(os.path.join(H, '..', 'runtime', h + '.h')).read()
         t = re.sub(r'/\*.*?\*/', '', t, flags=re.S); t = t.replace('#include <stdint.h>', '')
+        t, names = helpers(t); t = '\n'.join(l.rstrip() for l in t.split('\n')) + '\n' + MACROS[h]
+        o.append(f'#define HELPERS{h[3:]}(X) ' + ' '.join(f'X({n})' for n in names))
         o.append(f'static const char {h}_text[] =')
         o += ['    ' + cstr(l.rstrip()).replace('"', '"', 1)[:-1] + '\\n"' for l in t.split('\n') if l.strip()]; o.append('    ;')
     o.append('static const uint8_t cycles6301[256] = {' + ','.join(open(os.path.join(H, 'cycles6301.txt')).read().split()) + '};')

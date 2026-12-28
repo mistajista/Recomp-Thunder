@@ -6,12 +6,13 @@
  * covers, so uneven scales do not band), together with the colour mask, the corners and the curve of the
  * glass. Per game frame that leaves a few textured draws. Glow is a small blurred copy added on top. */
 #include "crt.h"
+#include "upload.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define GX 48
-#define GY 32
+#define GX 24      /* the glass, as a mesh. SDL sends it anew each time, so keep it small (within 0.1 pixel at 4K) */
+#define GY 16
 typedef struct { float thin, fat, mask, glow, gamma, gain, kx, ky, corner; bool soft; } Look;
 static const Look looks[CRT_N] = {
     [CRT_SCANLINES] = { 0.40f, 0.80f, 0.00f, 0.00f, 0.80f, 0.22f, 0.000f, 0.000f, 0.000f, false },
@@ -24,7 +25,6 @@ static int k_sw, k_sh, k_w, k_h, k_mode;
 static SDL_Vertex vtx[(GX + 1) * (GY + 1)];
 static int idx[GX * GY * 6];
 static uint32_t *work;
-static uint8_t lut[256], lut2[256];
 
 static void drop(SDL_Texture **t) { if (*t) SDL_DestroyTexture(*t); *t = NULL; }
 void crt_reset(void) {
@@ -70,7 +70,7 @@ static bool build(SDL_Renderer *ren, int sw, int sh, int w, int h, int mode) {
         !TEX(&m1, SDL_TEXTUREACCESS_STATIC, w, h) || !TEX(&m2, SDL_TEXTUREACCESS_STATIC, w, h) ||
         (l->corner > 0 && !TEX(&edge, SDL_TEXTUREACCESS_STATIC, w, h)) ||
         !TEX(&glow_t, SDL_TEXTUREACCESS_STREAMING, sw / 8, sh / 4) ||
-        !(work = malloc((size_t)w * h * 4 * 3 + (size_t)sw * sh * 4))) { crt_reset(); return false; }
+        !(work = malloc((size_t)w * h * 4 * 3))) { crt_reset(); return false; }
     SDL_SetTextureScaleMode(src_p, SDL_SCALEMODE_NEAREST); SDL_SetTextureScaleMode(src_s, SDL_SCALEMODE_NEAREST);
     SDL_SetTextureScaleMode(lay_p, SDL_SCALEMODE_NEAREST); SDL_SetTextureScaleMode(lay_s, SDL_SCALEMODE_NEAREST);
     SDL_SetTextureScaleMode(m1, SDL_SCALEMODE_NEAREST); SDL_SetTextureScaleMode(m2, SDL_SCALEMODE_NEAREST);
@@ -128,14 +128,13 @@ static bool build(SDL_Renderer *ren, int sw, int sh, int w, int h, int mode) {
         int p = j * (GX + 1) + i, q = p + GX + 1;
         idx[n++] = p; idx[n++] = p + 1; idx[n++] = q; idx[n++] = q; idx[n++] = p + 1; idx[n++] = q + 1;
     }
-    for (int i = 0; i < 256; i++) {
-        float v = powf(i / 255.0f, l->gamma);               /* lift the middle tones: the gaps between lines cost light */
-        lut[i] = (uint8_t)(v * 255 + .5f); lut2[i] = (uint8_t)(v * v * 255 + .5f);
-    }
     k_sw = sw; k_sh = sh; k_w = w; k_h = h; k_mode = mode;
     return true;
 }
 
+/* the part that needs no graphics device, so that it can be done ahead on another core */
+static uint32_t p_main[CRT_MAXW * CRT_MAXH], p_square[CRT_MAXW * CRT_MAXH], p_glow[128 * 64];
+static int p_mode, p_sw, p_sh;
 static void make_glow(const uint32_t *px, int sw, int sh) {
     enum { MW = 128, MH = 64 };
     static float g[2][MH][MW][3];
@@ -160,18 +159,38 @@ static void make_glow(const uint32_t *px, int sw, int sh) {
             }
             g[!pass][y][x][c] = s;
         }
-    static uint32_t out[MH * MW];
     for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
         float c[3]; for (int i = 0; i < 3; i++) c[i] = g[0][y][x][i] / 255;
-        out[y * gw + x] = rgb(c);
+        p_glow[y * gw + x] = rgb(c);
     }
-    SDL_UpdateTexture(glow_t, NULL, out, gw * 4);
+}
+
+void crt_prepare(const uint32_t *px, int sw, int sh, int mode) {
+    static uint32_t l1[3][256], l2[3][256]; static int lmode;
+    p_mode = 0;
+    if (mode <= CRT_OFF || mode >= CRT_N || sw > CRT_MAXW || sh > CRT_MAXH) return;
+    if (lmode != mode) {
+        for (int i = 0; i < 256; i++) {
+            float v = powf(i / 255.0f, looks[mode].gamma);  /* lift the middle tones: the gaps between lines cost light */
+            for (int c = 0; c < 3; c++) { l1[c][i] = (uint32_t)(v * 255 + .5f) << (16 - 8 * c); l2[c][i] = (uint32_t)(v * v * 255 + .5f) << (16 - 8 * c); }
+        }
+        lmode = mode;
+    }
+    uint32_t last = ~px[0], a = 0, b = 0;
+    for (int i = 0; i < sw * sh; i++) {
+        uint32_t p = px[i];
+        if (p != last) { int r = p >> 16 & 255, g = p >> 8 & 255, u = p & 255; a = l1[0][r] | l1[1][g] | l1[2][u]; b = l2[0][r] | l2[1][g] | l2[2][u]; last = p; }
+        p_main[i] = a; p_square[i] = b;
+    }
+    if (looks[mode].glow > 0) make_glow(p_main, sw, sh);
+    p_mode = mode; p_sw = sw; p_sh = sh;
 }
 
 static void layer(SDL_Renderer *ren, SDL_Texture *lay, SDL_Texture *big, SDL_Texture *src, SDL_Texture *m) {
     SDL_SetRenderTarget(ren, big); SDL_RenderTexture(ren, src, NULL, NULL);
     SDL_SetRenderTarget(ren, lay);
-    SDL_RenderGeometry(ren, big, vtx, (GX + 1) * (GY + 1), idx, GX * GY * 6);
+    if (looks[k_mode].kx > 0) SDL_RenderGeometry(ren, big, vtx, (GX + 1) * (GY + 1), idx, GX * GY * 6);
+    else SDL_RenderTexture(ren, big, NULL, NULL);
     SDL_RenderTexture(ren, m, NULL, NULL);
 }
 
@@ -189,12 +208,10 @@ bool crt_draw(SDL_Renderer *ren, const uint32_t *px, int sw, int sh, SDL_FRect d
         fresh = true;
     }
     if (fresh) {
-        uint32_t *t = work;
-        for (int i = 0; i < sw * sh; i++) { uint32_t p = px[i]; t[i] = (uint32_t)lut[p >> 16 & 255] << 16 | lut[p >> 8 & 255] << 8 | lut[p & 255]; }
-        SDL_UpdateTexture(src_p, NULL, t, sw * 4);
-        if (looks[mode].glow > 0) make_glow(t, sw, sh);
-        for (int i = 0; i < sw * sh; i++) { uint32_t p = px[i]; t[i] = (uint32_t)lut2[p >> 16 & 255] << 16 | lut2[p >> 8 & 255] << 8 | lut2[p & 255]; }
-        SDL_UpdateTexture(src_s, NULL, t, sw * 4);
+        if (p_mode != mode || p_sw != sw || p_sh != sh) crt_prepare(px, sw, sh, mode);
+        if (p_mode != mode) return false;
+        upload(ren, src_p, p_main, sw, sh); upload(ren, src_s, p_square, sw, sh);
+        if (looks[mode].glow > 0) upload(ren, glow_t, p_glow, sw / 8, sh / 4);
         layer(ren, lay_s, big_s, src_s, m2);
         layer(ren, lay_p, big_p, src_p, m1);
         SDL_RenderTexture(ren, lay_s, NULL, NULL);          /* still aimed at lay_p: it ends up holding the finished picture */

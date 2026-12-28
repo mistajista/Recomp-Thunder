@@ -10,7 +10,7 @@ P=x86_64-w64-mingw32; O=$OUT/obj; mkdir -p "$O/tcc"
 printf '#define TCC_VERSION "0.9.28rc"\n#define CONFIG_TCCDIR "."\n#define CONFIG_TCC_PREDEFS 0\n#define CONFIG_TCC_BACKTRACE 0\n#define CONFIG_TCC_BCHECK 0\n#define CONFIG_TCC_SEMLOCK 0\n' > "$O/tcc/config.h"
 $P-gcc -O2 -w -s -shared -DTCC_TARGET_PE -DTCC_TARGET_X86_64 -DONE_SOURCE=1 -DLIBTCC_AS_DLL -iquote "$O/tcc" -I"$TCC" "$TCC/libtcc.c" \
     -o "$OUT/libtcc.dll" -Wl,--out-implib,"$O/libtcc.dll.a" -static-libgcc
-for f in main_sdl menu crt launcher romset machine video gamecode; do $P-gcc -O2 -w -I. -I"$SDL/include" -I"$TCC" -c $f.c -o "$O/$f.o"; done
+for f in main_sdl menu crt upload launcher romset machine video gamecode helpers6301; do $P-gcc -O2 -w $EXTRA -I. -I"$SDL/include" -I"$TCC" -c $f.c -o "$O/$f.o"; done
 $P-g++ -O2 -w -std=c++17 -I. -I"$Y" -c sound.cpp -o "$O/sound.o"
 $P-g++ -O2 -w -std=c++17 -I"$Y" -c "$Y/ymfm_opm.cpp" -o "$O/ymfm_opm.o"
 $P-windres -I. app.rc "$O/app.o"

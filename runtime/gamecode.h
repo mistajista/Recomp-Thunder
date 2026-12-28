@@ -8,4 +8,6 @@ extern void (*cpu1_run)(M6809 *c), (*cpu2_run)(M6809 *c), (*mcu_run)(M6301 *c);
 const char *gamecode_build(void);
 /* the C text for "cpu1", "cpu2" or "mcu" (malloc'd), or NULL with a message in err */
 char *gamecode_translate(const char *cpu, char *err, int errsize);
+typedef struct { const char *name; void *fn; } Helper;      /* CPU helper functions the generated code calls */
+extern const Helper helpers6301[];
 #endif

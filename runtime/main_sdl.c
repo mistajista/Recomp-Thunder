@@ -20,6 +20,7 @@
 #include "machine.h"
 #include "menu.h"
 #include "crt.h"
+#include "upload.h"
 #include "launcher.h"
 #include "romset.h"
 #include "buttons.h"
@@ -43,6 +44,31 @@ static void input_log_open(void) {
     if (input_log) fprintf(input_log, "W %d\nD %02X %02X\nF %d\nS %d\nO %d\nL %d\nJ %d\nV %d\nB %d\nE %d\n", widescreen, settings.dswa, settings.dswb, settings.fence_fix, settings.start_area, 1, settings.infinite_lives, settings.quick_controls, settings.free_roam, settings.infinite_ammo, settings.exit_shots);   /* replays need the same mode and DIP switches */
     last_logged = 0xFFFFFFFF;
 }
+/* ---- timing.txt: late screen updates and what the time went on. Kept in memory while playing, written at the end */
+#ifdef TIMING_LOG
+typedef struct { float at, gap, events, wait, ahead, game, draw, show, lost; int queued; uint8_t late, extra, empty; } Tick;
+static Tick ticks[6000]; static int nticks; static long nshown, nlate, nextra, nempty; static float worst_game, worst_draw;
+static Tick tick;
+typedef struct { float at, ms; unsigned next; } Slow; static Slow slows[40]; static int nslow;      /* slow events: `next` is the type that came after */
+static void timing_note(double ema) {
+    nshown++; nlate += tick.late; nextra += tick.extra; nempty += tick.empty;
+    if (tick.game > worst_game) worst_game = tick.game;
+    if (tick.draw > worst_draw) worst_draw = tick.draw;
+    if ((tick.late || tick.extra || tick.empty || tick.game + tick.draw > ema * 0.5e-6) && nticks < 6000) ticks[nticks++] = tick;
+    memset(&tick, 0, sizeof tick);
+}
+static void timing_write(SDL_Renderer *ren, double ema, int locked) {
+    char p[1100]; SDL_snprintf(p, sizeof p, "%stiming.txt", SDL_GetBasePath() ? SDL_GetBasePath() : ""); FILE *f = fopen(p, "a"); if (!f) return;
+    fprintf(f, "== %s, %s, screen %.3f Hz, %s, crt %d, wide %d: %ld updates, %ld late, %ld extra frames, %ld times sound ran out, slowest game frame %.2f ms, slowest draw %.2f ms\n",
+        TIMING_LOG, SDL_GetRendererName(ren), ema > 0 ? 1e9 / ema : 0, locked ? "locked" : "timer", settings.crt, widescreen, nshown, nlate, nextra, nempty, worst_game, worst_draw);
+    for (int i = 0; i < nslow; i++) fprintf(f, "slow events at %.3f: %.1f ms, next type %x\n", slows[i].at, slows[i].ms, slows[i].next);
+    for (int i = 0; i < nticks; i++) { Tick *t = &ticks[i]; fprintf(f, "%.3f gap %.2f events %.2f wait %.2f ahead %.2f game %.2f draw %.2f show %.2f lost %.2f queued %d%s%s%s\n", t->at, t->gap, t->events, t->wait, t->ahead, t->game, t->draw, t->show, t->lost, t->queued, t->late ? " LATE" : "", t->extra ? " EXTRA" : "", t->empty ? " EMPTY" : ""); }
+    fclose(f);
+}
+#define TIMING(...) __VA_ARGS__
+#else
+#define TIMING(...)
+#endif
 static void run_frame_logged(uint32_t bits, float *audio) {
     if (bits != last_logged && input_log) {
         fprintf(input_log, "%ld %x\n", machine_frame_count(), bits); fflush(input_log);
@@ -142,6 +168,44 @@ static int pad_nav_dir(SDL_Gamepad *p) {
     return -1;
 }
 
+/* ---- the picture ---- worked out here, or ahead of time on another core (see "launch" in the main loop) */
+static uint32_t fb[WIDE_W * VIDEO_H], fb2[WIDE_W * VIDEO_H], fbx[WIDE_W * 2 * VIDEO_H];   /* left / right half of each pixel, and both */
+static float abuf[AUDIO_SAMPLES_PER_FRAME];
+static void make_picture(int vw, int crt, bool menu) {
+    int two = machine_render_halves(fb, fb2, vw);
+    if (menu) { menu_draw(fb, vw, VIDEO_H); if (two) menu_draw(fb2, vw, VIDEO_H); }
+    const uint32_t *r = two ? fb2 : fb;
+    for (int i = 0; i < vw * VIDEO_H; i++) { fbx[i * 2] = fb[i]; fbx[i * 2 + 1] = r[i]; }
+    crt_prepare(fbx, vw * 2, VIDEO_H, crt);
+}
+static struct { SDL_Thread *thread; SDL_Semaphore *go, *done; uint32_t bits; int vw, crt; bool sound, running, quit; float ms; } ahead;
+static int SDLCALL ahead_main(void *u) {
+    (void)u; SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+    for (;;) {
+        SDL_WaitSemaphore(ahead.go);
+        if (ahead.quit) return 0;
+        Uint64 t = SDL_GetTicksNS();
+        run_frame_logged(ahead.bits, ahead.sound ? abuf : NULL);
+        make_picture(ahead.vw, ahead.crt, false);
+        ahead.ms = (SDL_GetTicksNS() - t) / 1e6f;
+        SDL_SignalSemaphore(ahead.done);
+    }
+}
+
+/* On a 120 Hz screen each game frame is shown for two refreshes. Let the graphics system hold it (vsync 2) rather than
+   hand it over twice: a pause in the driver then has two refreshes to pass unnoticed, not one. Returns the time between
+   presents to expect, 0 if unknown; *exact: that is close enough to the game's frame to run in step with it */
+static int vsync_held = 1;      /* refreshes per present asked for */
+static double choose_vsync(SDL_Window *win, SDL_Renderer *ren, bool *ok, bool *exact) {
+    const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+    double hz = dm ? dm->refresh_rate : 0; int k = (int)(hz / MACHINE_FPS + 0.5), use = 1;
+    *exact = k >= 1 && SDL_fabs(hz / k - MACHINE_FPS) / MACHINE_FPS < 0.03;
+    if (*exact && k >= 2 && k <= 4 && SDL_SetRenderVSync(ren, k)) { use = k; *ok = true; }
+    else *ok = SDL_SetRenderVSync(ren, 1);
+    *exact = *exact && *ok; vsync_held = use;
+    return hz > 0 ? 1e9 * use / hz : 0;
+}
+
 int main(int argc, char **argv) {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError()); return 1;
@@ -196,38 +260,44 @@ int main(int argc, char **argv) {
     machine_set_widescreen(widescreen); machine_reset();
     if (settings.fullscreen) SDL_SetWindowFullscreen(win, true);
     input_log_open();
-    static uint32_t fb[WIDE_W * VIDEO_H], fb2[WIDE_W * VIDEO_H], fbx[WIDE_W * 2 * VIDEO_H];   /* left / right half of each pixel, and both */
-    static float abuf[AUDIO_SAMPLES_PER_FRAME];
+    ahead.go = SDL_CreateSemaphore(0); ahead.done = SDL_CreateSemaphore(0);
+    if (ahead.go && ahead.done) ahead.thread = SDL_CreateThread(ahead_main, "next frame", NULL);
+    bool have_ahead = false;        /* the next game frame has been run already, and its picture and sound are waiting */
+    bool tex_old = true;            /* tex does not hold the latest picture (it isn't needed with a CRT filter) */
     const int target_queued = AUDIO_SAMPLES_PER_FRAME * 3 * (int)sizeof(float);   /* ~50 ms of audio */
     const Uint64 frame_ns = (Uint64)(1e9 / MACHINE_FPS);
     Uint64 next_frame = SDL_GetTicksNS();
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);      /* so that background jobs don't hold up a frame */
     bool running = true, paused = false, error_shown = false;
     int nav_last[2] = {-1, -1}; Uint64 nav_next[2] = {0, 0};
     int pending_menu = 0;
-    bool vsync_ok = SDL_SetRenderVSync(ren, 1);
+    bool vsync_ok = false, re_vsync = false;
     double present_ema_ns = 0;      /* measured time between presents (slowly averaged) */
     bool locked = false;            /* one game frame every k refreshes (with hysteresis) */
     double lost_ns = 0;             /* locked mode: time lost to missed refreshes, to be caught up */
-    bool redraw = true;
+    bool redraw = true, picture = false;    /* picture: a new one is waiting in fbx */
+    int pace = 1;                   /* screen refreshes per game frame */
     int lock_count = 0;
     double queued_ema = -1, cur_ratio = 0;
     Uint64 last_present = 0;
     int present_count = 0, odd_count = 0;
-    {   /* initial guess from the display mode until we have measurements */
-        const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-        if (dm && dm->refresh_rate > 0) {
-            present_ema_ns = 1e9 / dm->refresh_rate;
-            int k0 = (int)(dm->refresh_rate / MACHINE_FPS + 0.5);
-            locked = vsync_ok && k0 >= 1 && SDL_fabs(dm->refresh_rate / k0 - MACHINE_FPS) / MACHINE_FPS < 0.03;
-        }
-    }
+    present_ema_ns = choose_vsync(win, ren, &vsync_ok, &locked);     /* a first guess, until there are measurements */
 
     while (running) {
         SDL_Event ev;
+        TIMING(tick.wait = 0; tick.ahead = 0;)
+        if (ahead.running) {                /* everything below may touch the machine, so the other core must be finished */
+            TIMING(Uint64 w0 = SDL_GetTicksNS();)
+            SDL_WaitSemaphore(ahead.done); ahead.running = false; have_ahead = true;
+            TIMING(tick.wait = (SDL_GetTicksNS() - w0) / 1e6f; tick.ahead = ahead.ms;)
+        }
+        TIMING(Uint64 e0 = SDL_GetTicksNS(); Uint64 e1 = e0;)
         while (SDL_PollEvent(&ev)) {
+            TIMING({ Uint64 n = SDL_GetTicksNS(); if (n - e1 > 5000000 && nslow < 40) slows[nslow++] = (Slow){ e1 / 1e9f, (n - e1) / 1e6f, ev.type }; e1 = n; })
             switch (ev.type) {
             case SDL_EVENT_QUIT: running = false; break;
-            case SDL_EVENT_RENDER_TARGETS_RESET: case SDL_EVENT_RENDER_DEVICE_RESET: crt_reset(); break;
+            case SDL_EVENT_WINDOW_DISPLAY_CHANGED: case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: case SDL_EVENT_WINDOW_RESTORED: re_vsync = true; break;
+            case SDL_EVENT_RENDER_TARGETS_RESET: case SDL_EVENT_RENDER_DEVICE_RESET: crt_reset(); upload_reset(); tex_old = true; break;
             case SDL_EVENT_GAMEPAD_ADDED: open_pad(ev.gdevice.which); break;
             case SDL_EVENT_GAMEPAD_REMOVED: close_pad(ev.gdevice.which); break;
             case SDL_EVENT_KEY_DOWN:
@@ -350,11 +420,16 @@ int main(int argc, char **argv) {
             if (r & M_FULLSCREEN) SDL_SetWindowFullscreen(win, settings.fullscreen != 0);
             redraw = true;
             if (r & (M_WIDESCREEN | M_RESET)) {
-                machine_set_widescreen(widescreen); machine_reset(); input_log_open();
+                machine_set_widescreen(widescreen); machine_reset(); input_log_open(); have_ahead = false;
                 if (audio) SDL_ClearAudioStream(audio);
             }
         }
 
+        if (re_vsync) {                     /* another screen, or the same one at another rate */
+            re_vsync = false; present_ema_ns = choose_vsync(win, ren, &vsync_ok, &locked);
+            last_present = 0; lost_ns = 0; lock_count = present_count = odd_count = 0; next_frame = SDL_GetTicksNS();
+        }
+        TIMING(tick.events = (SDL_GetTicksNS() - e0) / 1e6f;)
         if (paused || menu_is_open()) { buttons_clear(&buttons[0]); buttons_clear(&buttons[1]); }
         if (!paused && !menu_is_open()) {
             uint32_t bits = read_inputs();
@@ -366,6 +441,7 @@ int main(int argc, char **argv) {
             double refresh = present_ema_ns > 0 ? 1e9 / present_ema_ns : 0;
             int k = refresh > 0 ? (int)(refresh / MACHINE_FPS + 0.5) : 0;
             if (k < 1) k = 1;
+            pace = k;
             {   /* switch pacing mode only after a sustained change (flip-flopping changed the pitch) */
                 double dev = SDL_fabs(refresh / k - MACHINE_FPS) / MACHINE_FPS;
                 bool want_change = locked ? (!vsync_ok || dev > 0.05) : (vsync_ok && dev < 0.03);
@@ -375,25 +451,31 @@ int main(int argc, char **argv) {
             int frames = 0;
             if (locked) {
                 if (++present_count >= k) { present_count = 0; frames = 1; }
-                /* a missed refresh (the PC was busy) would slow the game down and starve the sound:
-                   once a whole game frame has been lost, run an extra one */
+                /* a missed refresh (the PC was busy) would slow the game down and starve the sound. One now and
+                   then is made up by the sound's speed; only when the sound is about to run out, or a lot
+                   has been lost, run an extra game frame, because that jump shows in scrolling */
                 double one = present_ema_ns * k;
-                if (lost_ns >= one) { frames++; lost_ns -= one; if (lost_ns > one * 3) lost_ns = 0; }
+                if (lost_ns >= one && (lost_ns >= one * 2.5 || (audio && SDL_GetAudioStreamQueued(audio) < (int)sizeof abuf))) { frames++; lost_ns -= one; if (lost_ns > one * 3) lost_ns = 0; }
                 next_frame = SDL_GetTicksNS();
             } else {
                 Uint64 now = SDL_GetTicksNS();
                 while (now >= next_frame && frames < 4) { frames++; next_frame += frame_ns; }
                 if (now > next_frame + frame_ns * 4) next_frame = now;
             }
-            if (frames) redraw = true;
+            bool ready = have_ahead && frames == 1 && !redraw && ahead.vw == (widescreen ? WIDE_W : VIDEO_W) && ahead.crt == settings.crt;
+            TIMING(Uint64 g0 = SDL_GetTicksNS(); tick.extra = frames > 1 && locked;)
             for (int f = 0; f < frames; f++) {
-                run_frame_logged(bits | coin_start_frame(), audio ? abuf : NULL);
+                if (have_ahead) have_ahead = false;
+                else run_frame_logged(bits | coin_start_frame(), audio ? abuf : NULL);
                 if (audio) SDL_PutAudioStreamData(audio, abuf, sizeof abuf);
             }
+            if (ready) picture = true; else if (frames) redraw = true;
+            TIMING(tick.game = (SDL_GetTicksNS() - g0) / 1e6f; tick.queued = audio ? SDL_GetAudioStreamQueued(audio) : 0;)
             if (audio && SDL_GetAudioStreamQueued(audio) < (int)sizeof abuf / 4) {
-                /* nearly empty (start-up, or after a stall): top up with silence rather than crackle */
-                static float silence[AUDIO_SAMPLES_PER_FRAME * 2];
-                SDL_PutAudioStreamData(audio, silence, sizeof silence);
+                TIMING(tick.empty = 1;)
+                /* nearly empty (start-up, or after a stall): fill up with silence rather than crackle */
+                static float silence[AUDIO_SAMPLES_PER_FRAME * 3];
+                SDL_PutAudioStreamData(audio, silence, sizeof silence); queued_ema = target_queued;
             }
             if (audio) {
                 /* Playback speed = how fast we produce audio relative to real time (from the slowly
@@ -427,16 +509,13 @@ int main(int argc, char **argv) {
         }
 
         int vw = widescreen ? WIDE_W : VIDEO_W;
-        bool fresh = redraw || menu_is_open();
+        bool fresh = redraw || picture || menu_is_open();
+        TIMING(Uint64 d0 = SDL_GetTicksNS();)
         if (redraw || menu_is_open()) {     /* on a 120 Hz screen each game frame is shown twice: draw it once */
-            int two = machine_render_halves(fb, fb2, vw);
-            menu_draw(fb, vw, VIDEO_H);
-            if (two) menu_draw(fb2, vw, VIDEO_H);
-            for (int i = 0; i < vw * VIDEO_H; i++) { fbx[i * 2] = fb[i]; fbx[i * 2 + 1] = two ? fb2[i] : fb[i]; }
-            SDL_Rect srcr = { 0, 0, vw * 2, VIDEO_H };
-            SDL_UpdateTexture(tex, &srcr, fbx, vw * 8);
+            make_picture(vw, settings.crt, true);
             redraw = menu_is_open();        /* once more after the menu closes */
         }
+        picture = false; if (fresh) tex_old = true;
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         int ww, wh; SDL_GetCurrentRenderOutputSize(ren, &ww, &wh);
@@ -446,17 +525,34 @@ int main(int argc, char **argv) {
         if (dh > wh) { dh = (float)wh; dw = dh * aspect; }
         SDL_FRect dst = { (ww - dw) / 2, (wh - dh) / 2, dw, dh };
         SDL_FRect srcf = { 0, 0, (float)vw * 2, (float)VIDEO_H };
-        if (!crt_draw(ren, fbx, vw * 2, VIDEO_H, dst, settings.crt, fresh)) SDL_RenderTexture(ren, tex, &srcf, &dst);
+        if (!crt_draw(ren, fbx, vw * 2, VIDEO_H, dst, settings.crt, fresh)) {
+            if (tex_old) { upload(ren, tex, fbx, vw * 2, VIDEO_H); tex_old = false; }
+            SDL_RenderTexture(ren, tex, &srcf, &dst);
+        }
+        /* launch: on a screen that shows each game frame more than once, the refresh before the next game frame has
+           nothing to do. The next frame is made then, on another core, which leaves nearly two refreshes for it */
+        if (ahead.thread && locked && pace > 1 && present_count == pace - 1 && !have_ahead && !redraw && !paused && !menu_is_open() && !pending_menu) {
+            ahead.bits = read_inputs() | coin_start_frame(); ahead.vw = vw; ahead.crt = settings.crt; ahead.sound = audio != NULL;
+            ahead.running = true; SDL_SignalSemaphore(ahead.go);
+        }
+        TIMING(Uint64 s0 = SDL_GetTicksNS(); tick.draw = (s0 - d0) / 1e6f;)
         SDL_RenderPresent(ren);
+        TIMING(tick.show = (SDL_GetTicksNS() - s0) / 1e6f;)
         {   /* measure the real refresh interval (ignores outliers such as window drags) */
             Uint64 t = SDL_GetTicksNS();
             if (last_present) {
                 double dt = (double)(t - last_present);
+                TIMING(tick.at = t / 1e9f; tick.gap = (float)(dt / 1e6); tick.lost = (float)(lost_ns / 1e6); tick.late = present_ema_ns > 0 && dt > present_ema_ns * 1.3;
+                    if (!paused && !menu_is_open()) timing_note(present_ema_ns); else memset(&tick, 0, sizeof tick);)
                 if (locked && present_ema_ns > 0 && !paused && !menu_is_open()) {
                     /* long and short intervals even out; what remains is time really lost */
                     lost_ns = lost_ns * 0.998 + (dt - present_ema_ns);
                     if (lost_ns < -present_ema_ns) lost_ns = -present_ema_ns;
                 } else lost_ns = 0;
+                if (vsync_held > 1) {       /* a driver that shows each present for one refresh only would run the game too fast */
+                    static int quick; quick = dt < present_ema_ns * 0.7 ? quick + 1 : quick > 0 && dt < present_ema_ns * 1.25 ? quick - 1 : quick;
+                    if (quick > 12) { quick = 0; SDL_SetRenderVSync(ren, 1); present_ema_ns /= vsync_held; vsync_held = 1; lost_ns = 0; }
+                }
                 if (present_ema_ns <= 0) { if (dt > 2e6 && dt < 50e6) present_ema_ns = dt; }
                 else if (dt > present_ema_ns * 0.8 && dt < present_ema_ns * 1.25) present_ema_ns += (dt - present_ema_ns) * 0.002;
                 else if (dt > 2e6 && dt < 50e6 && ++odd_count > 240) { present_ema_ns = dt; odd_count = 0; }   /* refresh rate really changed */
@@ -466,6 +562,9 @@ int main(int argc, char **argv) {
         }
         if (!vsync_ok) SDL_Delay(1);
     }
+    if (ahead.running) SDL_WaitSemaphore(ahead.done);
+    if (ahead.thread) { ahead.quit = true; SDL_SignalSemaphore(ahead.go); SDL_WaitThread(ahead.thread, NULL); }
+    TIMING(timing_write(ren, present_ema_ns, locked);)
     if (audio) SDL_DestroyAudioStream(audio);
     if (input_log) fclose(input_log);
     SDL_Quit();
